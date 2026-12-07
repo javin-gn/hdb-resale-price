@@ -1,0 +1,45 @@
+name: Deploy backend to Hugging Face Space
+
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", ".github/workflows/deploy-hf-space.yml"]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Upload backend/ to the Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE: ${{ vars.HF_SPACE }}   # e.g. your-username/hdb-resale-api
+        run: |
+          pip install --quiet huggingface_hub
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          space = os.environ["HF_SPACE"]
+          api = HfApi(token=os.environ["HF_TOKEN"])
+
+          # Creates the Space on first run; no-op afterwards
+          api.create_repo(space, repo_type="space", space_sdk="docker", exist_ok=True)
+
+          api.upload_folder(
+              folder_path="backend",
+              repo_id=space,
+              repo_type="space",
+              # Mirror backend/: remove files that no longer exist locally
+              delete_patterns=["*"],
+              ignore_patterns=[".env", "**/__pycache__/**", "*.pyc", "outputs/**", "app.py", "pipeline.py"],
+              commit_message=f"Deploy {os.environ.get('GITHUB_SHA', '')[:7]}",
+          )
+          print(f"Deployed to https://huggingface.co/spaces/{space}")
+          PY

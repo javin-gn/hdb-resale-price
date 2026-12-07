@@ -1,0 +1,14 @@
+# Runtime dependencies for the API deployed on Render.
+# Training/notebook dependencies live in ../requirements-dev.txt.
+fastapi
+uvicorn[standard]
+pydantic>=2
+python-dotenv
+httpx
+requests
+pyproj
+numpy>=2
+pandas
+# Must match the version the model pickle was saved with (data/hdb_model_pipeline.pkl)
+scikit-learn==1.9.0
+lightgbm>=4

@@ -1,6 +1,5 @@
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import HTMLResponse
-from fastapi.templating import Jinja2Templates
+from fastapi.middleware.cors import CORSMiddleware
 import pickle
 import httpx
 import os
@@ -14,14 +13,36 @@ import pandas as pd
 import numpy as np
 from sklearn.metrics import r2_score
 from typing import Optional
-app = FastAPI()
-templates = Jinja2Templates(directory="templates")
+# Resolve paths relative to this file so the app works regardless of the CWD
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+load_dotenv(os.path.join(BASE_DIR, ".env"))
+
+app = FastAPI(title="HDB Resale Price API")
 executor = ThreadPoolExecutor()
+token_lock = asyncio.Lock()
+ONEMAP_TOKEN = None
+
+# --- CORS ---
+# Comma-separated list of allowed frontend origins, e.g.
+#   ALLOWED_ORIGINS=https://hdb-resale.vercel.app,http://localhost:5500
+# ALLOWED_ORIGIN_REGEX can additionally allow Vercel preview deployments.
+_origins = os.getenv(
+    "ALLOWED_ORIGINS",
+    "http://localhost:3000,http://localhost:5500,http://127.0.0.1:5500,http://localhost:8080",
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o.strip() for o in _origins.split(",") if o.strip()],
+    allow_origin_regex=os.getenv("ALLOWED_ORIGIN_REGEX") or None,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 # --- 1. LOAD ML MODEL ---
 # Updated to match the structure in pipeline.py: 
 # results = {"LightGBM": {"pipeline": pipe, "mae": mae, ...}}
-with open('data/hdb_model_pipeline.pkl', 'rb') as f:
+with open(os.path.join(DATA_DIR, 'hdb_model_pipeline.pkl'), 'rb') as f:
     artifacts = pickle.load(f)
 
 # Change these lines to access the dictionary keys directly
@@ -43,20 +64,18 @@ MONTHLY_GROWTH_RATE = (1 + ANNUAL_GROWTH) ** (1/12) - 1  # ~0.00247 per month
 PSM_DATA = {}
 GLOBAL_MEDIAN = 5500.0
 
-if os.path.exists('data/psm_lookup.json'):
-    with open('data/psm_lookup.json', 'r') as f:
+if os.path.exists(os.path.join(DATA_DIR, 'psm_lookup.json')):
+    with open(os.path.join(DATA_DIR, 'psm_lookup.json'), 'r') as f:
         raw_list = json.load(f)
         # Convert list of dicts to a lookup dictionary: {(town, flat_type): psm}
         PSM_DATA = {(item['town'], item['flat_type']): item['hist_price_psm'] for item in raw_list}
 
-if os.path.exists('data/psm_lookup_meta.json'):
-    with open('data/psm_lookup_meta.json', 'r') as f:
+if os.path.exists(os.path.join(DATA_DIR, 'psm_lookup_meta.json')):
+    with open(os.path.join(DATA_DIR, 'psm_lookup_meta.json'), 'r') as f:
         meta = json.load(f)
         GLOBAL_MEDIAN = meta.get("global_median_psm", 5500.0)
 
 async def get_current_onemap_token():
-    
-    load_dotenv()
     """
     Automated credential authentication wrapper for the OneMap gateway engine using HTTPX (Async).
     """
@@ -96,18 +115,23 @@ async def get_current_onemap_token():
         print(f"❌ Security gateway transmission failed: {e}")
         return None
 
-@app.get("/", response_class=HTMLResponse)
-async def home(request: Request):
-    """Serves the Bootstrap web page."""
-    # New / Correct way
-    return templates.TemplateResponse(request, "index.html")
+@app.get("/")
+@app.get("/health")
+async def health():
+    """Health check. The UI is served separately (Vercel)."""
+    return {"status": "ok"}
 
 
 @app.on_event("startup")
 async def startup_event():
     """Runs automatically when the FastAPI server starts up."""
     global ONEMAP_TOKEN
-    ONEMAP_TOKEN = await get_current_onemap_token()
+    try:
+        ONEMAP_TOKEN = await get_current_onemap_token()
+    except ValueError as e:
+        # Don't crash the whole API; /api/search will retry and report the error.
+        print(f"⚠️  OneMap auth skipped at startup: {e}")
+        ONEMAP_TOKEN = None
 
 
 @app.get("/api/search")
@@ -157,7 +181,7 @@ async def calculate_metrics(address: str):
 
 @app.get("/api/config")
 async def get_config():
-    with open('data/hdb_constants.json', 'r') as f:
+    with open(os.path.join(DATA_DIR, 'hdb_constants.json'), 'r') as f:
         data = json.load(f)
     return data
 
@@ -168,6 +192,7 @@ def _resolve_hist_price_psm(town: str, flat_type: str, provided: Optional[float]
     # Use the loaded PSM_DATA dictionary, NOT the model object
     return PSM_DATA.get((town, flat_type), GLOBAL_MEDIAN)
 
+@app.get("/api/market-price-psm")
 @app.get("/market-price-psm")
 def market_price_psm(town: str, flat_type: str):
     town = town.upper().strip()
