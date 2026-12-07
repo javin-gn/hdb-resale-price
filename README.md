@@ -64,7 +64,7 @@ requirements-dev.txt  Full training / notebook dependencies
    - `ALLOWED_ORIGINS`: your Vercel URL(s), comma-separated, no trailing slash
    - `ALLOWED_ORIGIN_REGEX` (optional): e.g. `^https://hdb-resale-.*\.vercel\.app$` for preview deploys
 3. When the deploy finishes, open `https://<service>.onrender.com/health`. It should return `{"status":"ok"}`.
-4. If the service URL is not `https://hdb-resale-api.onrender.com`, update `frontend/config.js`.
+4. If the service URL is not `https://hdb-resale-price-gs1j.onrender.com`, update `frontend/config.js`.
 
 **Keeping it awake:** free Render services sleep after 15 minutes without traffic (first request then takes ~50s).
 The free plan's 750 instance-hours/month covers one service running 24/7, so a free uptime monitor
