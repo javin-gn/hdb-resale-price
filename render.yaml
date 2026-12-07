@@ -1,0 +1,24 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: hdb-resale-api
+    runtime: python
+    rootDir: backend
+    region: singapore
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: ONEMAP_EMAIL
+        sync: false
+      - key: ONEMAP_PASSWORD
+        sync: false
+      # Your Vercel production URL(s), comma-separated
+      - key: ALLOWED_ORIGINS
+        sync: false
+      # Optional: allow Vercel preview deployments, e.g. ^https://hdb-resale-.*\.vercel\.app$
+      - key: ALLOWED_ORIGIN_REGEX
+        sync: false

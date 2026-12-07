@@ -39,44 +39,40 @@ To significantly improve model accuracy, raw data was augmented with auxiliary l
 
 ## 📁 Project Structure
 ```
-backend/            FastAPI API → Hugging Face Docker Space
+backend/            FastAPI API → Render
   main.py           API endpoints (/api/predict, /api/search, /api/calculate, /api/config, /api/market-price-psm)
   feature_generator.py
-  pipeline.py       Model training (writes data/ and outputs/; not deployed)
+  pipeline.py       Model training (writes data/ and outputs/)
   data/             Model pickle + lookup caches
-  Dockerfile        Space container image
-  README.md         Space config header (sdk: docker, app_port: 7860)
   requirements.txt  Slim runtime deps
+  Dockerfile        Optional container image (Koyeb, Cloud Run, etc.)
 frontend/           Static site → Vercel
   index.html
   config.js         Backend URL (API_BASE_URL)
   vercel.json
-.github/workflows/deploy-hf-space.yml   Pushes backend/ to the Space on every push to main
+render.yaml         Render Blueprint for the backend (Singapore region, free plan)
 requirements-dev.txt  Full training / notebook dependencies
 ```
 
 ## 🚀 Deployment
 
-### Backend (Hugging Face Space)
-1. Create a Hugging Face **access token** with *write* permission (huggingface.co → Settings → Access Tokens).
-2. In the GitHub repo → **Settings → Secrets and variables → Actions**:
-   - Secret `HF_TOKEN` = the token
-   - Variable `HF_SPACE` = `<hf-username>/hdb-resale-api`
-3. Run the **Deploy backend to Hugging Face Space** workflow (Actions tab → Run workflow), or push a change under `backend/`.
-   The first run creates the Space (public, Docker SDK).
-4. In the Space → **Settings → Variables and secrets**, add:
-   - Secrets `ONEMAP_EMAIL`, `ONEMAP_PASSWORD`
-   - Variable `ALLOWED_ORIGINS` = your Vercel URL(s), comma-separated
-   - Optional variable `ALLOWED_ORIGIN_REGEX`, e.g. `^https://hdb-resale-.*\.vercel\.app$` for preview deploys
-5. The API is served at `https://<hf-username>-hdb-resale-api.hf.space`. Open `/health` to check it.
+### Backend (Render)
+1. In Render: **New → Blueprint**, connect this GitHub repo. Render reads `render.yaml`
+   (root dir `backend`, Singapore region, free plan).
+2. Fill in the environment variables it asks for:
+   - `ONEMAP_EMAIL`, `ONEMAP_PASSWORD`: OneMap API credentials
+   - `ALLOWED_ORIGINS`: your Vercel URL(s), comma-separated, no trailing slash
+   - `ALLOWED_ORIGIN_REGEX` (optional): e.g. `^https://hdb-resale-.*\.vercel\.app$` for preview deploys
+3. When the deploy finishes, open `https://<service>.onrender.com/health`. It should return `{"status":"ok"}`.
+4. If the service URL is not `https://hdb-resale-api.onrender.com`, update `frontend/config.js`.
 
-> Free CPU Spaces sleep after ~48h without traffic and wake on the next request.
-> Files written at runtime (OneMap caches) are lost when the Space restarts.
+**Keeping it awake:** free Render services sleep after 15 minutes without traffic (first request then takes ~50s).
+The free plan's 750 instance-hours/month covers one service running 24/7, so a free uptime monitor
+(e.g. UptimeRobot or cron-job.org) calling `/health` every 10 minutes keeps it warm.
 
 ### Frontend (Vercel)
-1. Put your Space URL in `frontend/config.js`.
-2. In Vercel: **Add New → Project**, import the repo, set **Root Directory** to `frontend`, Framework Preset **Other** (no build command).
-3. Deploy, then add the resulting URL to `ALLOWED_ORIGINS` in the Space settings.
+1. In Vercel: **Add New → Project**, import the repo, set **Root Directory** to `frontend`, Framework Preset **Other** (no build command).
+2. Deploy, then add the Vercel URL to `ALLOWED_ORIGINS` on Render.
 
 ### Local development
 ```bash
