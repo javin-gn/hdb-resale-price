@@ -29,8 +29,14 @@ jobs:
           space = os.environ["HF_SPACE"]
           api = HfApi(token=os.environ["HF_TOKEN"])
 
-          # Creates the Space on first run; no-op afterwards
-          api.create_repo(space, repo_type="space", space_sdk="docker", exist_ok=True)
+          # Creates the Space on first run (free CPU hardware); no-op afterwards
+          api.create_repo(
+              space,
+              repo_type="space",
+              space_sdk="docker",
+              space_hardware="cpu-basic",
+              exist_ok=True,
+          )
 
           api.upload_folder(
               folder_path="backend",
