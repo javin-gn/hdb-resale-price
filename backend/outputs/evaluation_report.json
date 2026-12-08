@@ -3,8 +3,8 @@
     "headline": "month-by-month: retrained before each month, predicting only that month (as deployed)",
     "test_period": "2025-12..2026-11",
     "test_rows": 25925,
-    "mae_sgd": 24414.68,
-    "rmse_sgd": 35181.07,
+    "mae_sgd": 24418.8,
+    "rmse_sgd": 35187.57,
     "mape": 0.0368,
     "median_ape": 0.0282,
     "r2": 0.9745,
@@ -89,18 +89,18 @@
       {
         "month": "2026-11",
         "test_rows": 2106,
-        "mape": 0.0383,
-        "median_ape": 0.0291,
-        "bias": -0.0037
+        "mape": 0.0384,
+        "median_ape": 0.0292,
+        "bias": -0.0038
       }
     ],
     "yearly_folds": [
       {
-        "mae": 24596.8184,
-        "rmse": 34310.7198,
-        "mape": 0.0378,
-        "r2": 0.9717,
-        "median_ape": 0.0298,
+        "mae": 24658.1291,
+        "rmse": 34396.544,
+        "mape": 0.0379,
+        "r2": 0.9716,
+        "median_ape": 0.0297,
         "test_year": 2025,
         "test_rows": 25084,
         "trees": 3100
