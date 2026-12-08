@@ -47,6 +47,7 @@ model_r2 = _holdout["r2"]
 mae = _holdout["mae"]
 mape = _holdout["mape"]
 rmse = _holdout["rmse"]
+median_ape = _holdout.get("median_ape")  # half of holdout predictions were within this % of the actual price
 
 async def get_current_onemap_token():
     """
@@ -235,6 +236,7 @@ async def predict_valuation(data: ValuationRequest):
             "model_r2":         f"{model_r2 * 100:.2f}%",
             "mae":              f"S${mae:,.0f}",
             "mape":             f"{mape:.1%}",
+            "median_ape":       f"{median_ape:.1%}" if median_ape is not None else None,
             "rmse":             f"S${rmse:,.0f}",
         }
 

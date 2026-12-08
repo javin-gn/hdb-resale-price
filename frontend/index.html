@@ -283,15 +283,19 @@
                                             Proximity metrics are based on OneMap's School/MRT and OpenStreetMap data.
                                         </small>
                                         <div class="row g-2 mt-2">
-                                            <div class="col-4 text-center">
+                                            <div class="col-3 text-center">
                                                 <small class="text-muted d-block">MAE</small>
                                                 <span class="fw-semibold small" id="mae"></span>
                                             </div>
-                                            <div class="col-4 text-center">
+                                            <div class="col-3 text-center">
                                                 <small class="text-muted d-block">MAPE</small>
                                                 <span class="fw-semibold small" id="mape"></span>
                                             </div>
-                                            <div class="col-4 text-center">
+                                            <div class="col-3 text-center">
+                                                <small class="text-muted d-block" title="Half of predictions are within this % of the actual price">Median error</small>
+                                                <span class="fw-semibold small" id="median_ape"></span>
+                                            </div>
+                                            <div class="col-3 text-center">
                                                 <small class="text-muted d-block">RMSE</small>
                                                 <span class="fw-semibold small" id="rmse"></span>
                                             </div>
@@ -653,6 +657,7 @@
                 document.getElementById('model_r2').textContent = data.model_r2;
                 document.getElementById('mae').textContent      = data.mae;
                 document.getElementById('mape').textContent     = data.mape;
+                document.getElementById('median_ape').textContent = data.median_ape || '–';
                 document.getElementById('rmse').textContent     = data.rmse;
                 document.getElementById('resultArea').classList.remove('d-none');
             } catch (err) {

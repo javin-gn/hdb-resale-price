@@ -153,7 +153,8 @@ def _fit(tr: pd.DataFrame, categories: dict, n_trees: Optional[int] = None):
 
 def _metrics(y, p) -> dict:
     return {"mae": float(mean_absolute_error(y, p)), "rmse": float(np.sqrt(mean_squared_error(y, p))),
-            "mape": float(mean_absolute_percentage_error(y, p)), "r2": float(r2_score(y, p))}
+            "mape": float(mean_absolute_percentage_error(y, p)), "r2": float(r2_score(y, p)),
+            "median_ape": float(np.median(np.abs(np.asarray(p) - np.asarray(y)) / np.asarray(y)))}
 
 
 def train_models(df: pd.DataFrame, eval_years: int = 2):
@@ -176,7 +177,8 @@ def train_models(df: pd.DataFrame, eval_years: int = 2):
         m.update(test_year=int(test_year), test_rows=int(len(te)), trees=int(n_trees))
         folds.append(m)
         print(f"      train ..{test_year - 1} -> test {test_year} ({len(te):,} rows, {n_trees} trees, "
-              f"{time.time() - t0:.0f}s): MAE S${m['mae']:,.0f}  MAPE {m['mape']:.2%}  R2 {m['r2']:.4f}")
+              f"{time.time() - t0:.0f}s): MAE S${m['mae']:,.0f}  MAPE {m['mape']:.2%}  "
+              f"median APE {m['median_ape']:.2%}  R2 {m['r2']:.4f}")
         last = (te, preds, n_trees)
 
     # Price bands from the most recent held-out year: ratios actual / predicted
@@ -217,7 +219,7 @@ def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_
 
     report = {"LightGBM_relative_to_market": {
         "holdout_year": h["test_year"], "mae_sgd": round(h["mae"], 2), "rmse_sgd": round(h["rmse"], 2),
-        "mape": round(h["mape"], 4), "r2": round(h["r2"], 4),
+        "mape": round(h["mape"], 4), "median_ape": round(h["median_ape"], 4), "r2": round(h["r2"], 4),
         "folds": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in f.items()} for f in results["folds"]],
     }}
     with open(os.path.join(out_dir, "evaluation_report.json"), "w") as f:
@@ -236,7 +238,8 @@ def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_
        .to_csv(os.path.join(out_dir, "shap_importance.csv"), index=False))
 
     print(f"      Saved {data_dir}/{MODEL_FILE}, {data_dir}/{META_FILE}, {out_dir}/evaluation_report.json")
-    print(f"      Holdout {h['test_year']}: MAE S${h['mae']:,.0f}  MAPE {h['mape']:.2%}  R2 {h['r2']:.4f}")
+    print(f"      Holdout {h['test_year']}: MAE S${h['mae']:,.0f}  MAPE {h['mape']:.2%}  "
+          f"median APE {h['median_ape']:.2%}  R2 {h['r2']:.4f}")
 
 
 # ══════════════════════════════════════════════════════════════════════════════

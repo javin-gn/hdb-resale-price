@@ -34,10 +34,13 @@ at 3% a year for future months. This avoids asking a tree model to extrapolate p
 
 Evaluated walk-forward (train on all earlier years, test on the next one):
 
-| Test period | MAE | MAPE | R² |
-|---|---|---|---|
-| 2025 | S$24,462 | 3.75% | 0.972 |
-| 2026 (Jan–Jun) | S$24,361 | 3.76% | 0.973 |
+| Test period | MAE | MAPE | Median % error | R² |
+|---|---|---|---|---|
+| 2025 | S$24,462 | 3.75% | 2.95% | 0.972 |
+| 2026 (Jan–Jun) | S$24,332 | 3.76% | 2.84% | 0.974 |
+
+MAPE is the mean % error; the median is lower because a minority of unusual sales (renovation, view, motivated
+buyers, none of which are in the public data) pull the mean up.
 
 The deployed model is then refit on all data. Price ranges shown in the app are the 16th–84th and
 2.5th–97.5th percentiles of actual ÷ predicted on the 2026 holdout.

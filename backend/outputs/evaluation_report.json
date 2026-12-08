@@ -1,28 +1,31 @@
 {
   "LightGBM_relative_to_market": {
     "holdout_year": 2026,
-    "mae_sgd": 24361.0,
-    "rmse_sgd": 34673.05,
+    "mae_sgd": 24332.4,
+    "rmse_sgd": 34639.87,
     "mape": 0.0376,
-    "r2": 0.9734,
+    "median_ape": 0.0284,
+    "r2": 0.9735,
     "folds": [
       {
         "mae": 24461.6655,
         "rmse": 34135.1003,
         "mape": 0.0375,
         "r2": 0.972,
+        "median_ape": 0.0295,
         "test_year": 2025,
         "test_rows": 25085,
         "trees": 2008
       },
       {
-        "mae": 24361.0003,
-        "rmse": 34673.0485,
+        "mae": 24332.3997,
+        "rmse": 34639.8741,
         "mape": 0.0376,
-        "r2": 0.9734,
+        "r2": 0.9735,
+        "median_ape": 0.0284,
         "test_year": 2026,
         "test_rows": 10547,
-        "trees": 2763
+        "trees": 3064
       }
     ]
   }
