@@ -35,6 +35,7 @@ LGB_PARAMS = dict(
 )
 MAX_TREES = 6000
 EARLY_STOP_MONTHS = 6   # last N months of each training window are used to pick the tree count
+MONTHLY_EVAL_MONTHS = 12  # headline accuracy: retrain before each of the last N months, predict only that month
 
 
 # A. Parse Complex Remaining Lease strings (e.g., '61 years 04 months')
@@ -204,9 +205,11 @@ def train_models(df: pd.DataFrame, eval_years: int = 2):
               f"median APE {m['median_ape']:.2%}  R2 {m['r2']:.4f}")
         last = (te, preds, n_trees)
 
-    # Price bands from the most recent held-out year: ratios actual / predicted
-    te, preds, n_trees = last
-    ratio = te[TARGET_COL].to_numpy() / preds
+    n_trees = last[2]
+    monthly, y_all, p_all = monthly_evaluation(df, categories, folds)
+
+    # Price bands from the month-by-month test (the same setup as the deployed model): actual / predicted
+    ratio = y_all / p_all
     quantiles = {name: float(np.quantile(ratio, q)) for name, q in
                  [("p2_5", 0.025), ("p16", 0.16), ("p84", 0.84), ("p97_5", 0.975)]}
 
@@ -214,7 +217,45 @@ def train_models(df: pd.DataFrame, eval_years: int = 2):
     final, _ = _fit(df, categories, n_trees)
 
     return {"booster": final, "categories": categories, "folds": folds,
-            "holdout": folds[-1], "error_ratio_quantiles": quantiles}
+            "holdout": monthly, "error_ratio_quantiles": quantiles}
+
+
+def monthly_evaluation(df: pd.DataFrame, categories: dict, folds: list):
+    """Test the model the way it is deployed: before each of the last MONTHLY_EVAL_MONTHS months,
+    train on every earlier sale and predict only that month.
+
+    The tree count is reused from the latest yearly fold whose training (and early-stopping) data
+    ends before the first test month, so no test month influences it; that also halves the run time.
+    """
+    last_ym = int(df["ym"].max())
+    first_ym = last_ym - MONTHLY_EVAL_MONTHS + 1
+    clean = [f for f in folds if f["test_year"] * 12 <= first_ym]   # fold trained on years < test_year
+    n_trees = clean[-1]["trees"] if clean else None                 # None: early stopping per month
+    fmt = lambda ym: f"{ym // 12}-{ym % 12 + 1:02d}"
+    print(f"      Month-by-month test {fmt(first_ym)}..{fmt(last_ym)} (retrain before each month, "
+          f"{n_trees or 'early-stopped'} trees):")
+    per_month, ys, ps = [], [], []
+    for ym in range(first_ym, last_ym + 1):
+        tr, te = df[df["ym"] < ym], df[df["ym"] == ym]
+        if te.empty:
+            continue
+        t0 = time.time()
+        booster, _ = _fit(tr, categories, n_trees)
+        p = _to_price(booster.predict(to_model_frame(te, categories)), te)
+        y = te[TARGET_COL].to_numpy()
+        ape = np.abs(p - y) / y
+        per_month.append({"month": fmt(ym), "test_rows": int(len(te)), "mape": float(ape.mean()),
+                          "median_ape": float(np.median(ape)), "bias": float(np.log(p / y).mean())})
+        ys.append(y); ps.append(p)
+        print(f"        {fmt(ym)}: {len(te):5,} sales  MAPE {ape.mean():.2%}  median {np.median(ape):.2%}  "
+              f"({time.time() - t0:.0f}s)")
+    y_all, p_all = np.concatenate(ys), np.concatenate(ps)
+    m = _metrics(y_all, p_all)
+    m.update(method="monthly_refit", from_month=per_month[0]["month"], to_month=per_month[-1]["month"],
+             test_rows=int(len(y_all)), trees=n_trees, months=per_month)
+    print(f"      Month-by-month overall: MAE S${m['mae']:,.0f}  MAPE {m['mape']:.2%}  "
+          f"median APE {m['median_ape']:.2%}  R2 {m['r2']:.4f}")
+    return m, y_all, p_all
 
 
 def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_dir: str = "outputs"):
@@ -242,9 +283,12 @@ def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_
         json.dump(meta, f, indent=1)
 
     report = {"LightGBM_relative_to_market": {
-        "holdout_year": h["test_year"], "mae_sgd": round(h["mae"], 2), "rmse_sgd": round(h["rmse"], 2),
+        "headline": "month-by-month: retrained before each month, predicting only that month (as deployed)",
+        "test_period": f"{h['from_month']}..{h['to_month']}", "test_rows": h["test_rows"],
+        "mae_sgd": round(h["mae"], 2), "rmse_sgd": round(h["rmse"], 2),
         "mape": round(h["mape"], 4), "median_ape": round(h["median_ape"], 4), "r2": round(h["r2"], 4),
-        "folds": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in f.items()} for f in results["folds"]],
+        "months": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in mo.items()} for mo in h["months"]],
+        "yearly_folds": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in f.items()} for f in results["folds"]],
     }}
     with open(os.path.join(out_dir, "evaluation_report.json"), "w") as f:
         json.dump(report, f, indent=2)
@@ -262,7 +306,7 @@ def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_
        .to_csv(os.path.join(out_dir, "shap_importance.csv"), index=False))
 
     print(f"      Saved {data_dir}/{MODEL_FILE}, {data_dir}/{META_FILE}, {out_dir}/evaluation_report.json")
-    print(f"      Holdout {h['test_year']}: MAE S${h['mae']:,.0f}  MAPE {h['mape']:.2%}  "
+    print(f"      Holdout {h['from_month']}..{h['to_month']} (month by month): MAE S${h['mae']:,.0f}  MAPE {h['mape']:.2%}  "
           f"median APE {h['median_ape']:.2%}  R2 {h['r2']:.4f}")
 
 

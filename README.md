@@ -45,8 +45,11 @@ tested the same way: for each month of 2026, a model trained on all earlier sale
 | Retrained before each month (as deployed) | 3.73% | 2.85% | +0.2% |
 | One model trained to Dec 2025, predicting the whole year | 4.04% | 3.06% | +0.4% |
 
-Monthly results stayed between 3.5% and 4.0%, highest in Oct–Nov 2026 as the market dipped. This check ran
-once, locally; 2026 sales at blocks newly geocoded by the pipeline (~2,000) were not in that local dataset.
+Monthly results stayed between 3.5% and 4.0%, highest in Oct–Nov 2026 as the market dipped. The table above
+was run once, locally; 2026 sales at blocks newly geocoded by the pipeline (~2,000) were not in that local dataset.
+Every monthly retrain now repeats this test over the latest 12 months (`monthly_evaluation` in `pipeline.py`) and
+the app shows those figures. To keep it fast and leak-free, the month-by-month models reuse the tree count from
+a yearly test whose training data ends before the 12 months begin.
 
 **Stability across years.** One model per year, trained on all earlier years and tested on that full year:
 
@@ -59,14 +62,14 @@ once, locally; 2026 sales at blocks newly geocoded by the pipeline (~2,000) were
 | 2026 (Jan–Nov, levelling off) | 23,901 | 4.07% | 3.07% |
 
 Error is about 4% in years when the market turns and 3.6–3.8% otherwise. 2022–2024 were checked once,
-locally; 2025–2026 are from the model trained through November 2026. The monthly retrain re-checks only the
-last two years and writes them to `backend/outputs/evaluation_report.json` (MAE, RMSE and R² are there too).
+locally; 2025–2026 are from the model trained through November 2026. The monthly retrain re-checks the last two
+years as well and writes everything to `backend/outputs/evaluation_report.json` (MAE, RMSE and R² are there too).
 
 MAPE is the mean % error; the median is lower because a minority of unusual sales (renovation, view, motivated
 buyers, none of which are in the public data) pull the mean up.
 
 The deployed model is then refit on all data. Price ranges shown in the app are the 16th–84th and
-2.5th–97.5th percentiles of actual ÷ predicted on the 2026 holdout.
+2.5th–97.5th percentiles of actual ÷ predicted in the month-by-month test.
 
 ### 5-year outlook
 After a valuation the app charts the flat's estimated price every quarter for the next 5 years (`/api/projection`)

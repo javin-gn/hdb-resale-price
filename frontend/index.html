@@ -363,7 +363,8 @@
                                 <div class="card border-0 mb-0">
                                     <div class="card-body p-3">
                                         <small class="text-muted">
-                                            Models are trained on HDB Resale Price from Jan-2017 onwards using LightGBM with <strong><span id="model_r2"></span></strong> accuracy.
+                                            Models are trained on HDB resale prices from Jan-2017 onwards using LightGBM (R² <strong><span id="model_r2"></span></strong>).
+                                            <span id="testNote"></span>
                                             Proximity metrics are based on OneMap's School/MRT and OpenStreetMap data.
                                         </small>
                                         <div class="row g-2 mt-2">
@@ -866,6 +867,9 @@
                 document.getElementById('mape').textContent     = data.mape;
                 document.getElementById('median_ape').textContent = data.median_ape || '–';
                 document.getElementById('rmse').textContent     = data.rmse;
+                document.getElementById('testNote').textContent = data.test_method === 'monthly_refit'
+                    ? `Errors below are from ${data.test_period}: before each month the model was retrained on all earlier sales and predicted only that month, as the app does.`
+                    : (data.test_period ? `Errors below are from ${data.test_period} sales the model had not seen.` : '');
                 document.getElementById('resultArea').classList.remove('d-none');
                 loadProjection(payload);
             } catch (err) {

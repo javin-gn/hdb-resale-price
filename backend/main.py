@@ -49,6 +49,9 @@ mae = _holdout["mae"]
 mape = _holdout["mape"]
 rmse = _holdout["rmse"]
 median_ape = _holdout.get("median_ape")  # half of holdout predictions were within this % of the actual price
+# Month-by-month test (from_month..to_month); older model_meta.json files have a single test year instead
+test_period = (f"{_holdout['from_month']} to {_holdout['to_month']}" if "from_month" in _holdout
+               else str(_holdout.get("test_year", "")))
 
 async def get_current_onemap_token():
     """
@@ -290,11 +293,13 @@ async def predict_valuation(data: ValuationRequest):
             "market_as_of":     price_model.meta["market_lookup"]["serve_month"],
             "data_through":     price_model.meta["trained_through"],
             "annual_growth":    round(price_model.annual_growth, 4),
-            "model_r2":         f"{model_r2 * 100:.2f}%",
+            "model_r2":         f"{model_r2:.3f}",
             "mae":              f"S${mae:,.0f}",
             "mape":             f"{mape:.1%}",
             "median_ape":       f"{median_ape:.1%}" if median_ape is not None else None,
             "rmse":             f"S${rmse:,.0f}",
+            "test_period":      test_period,
+            "test_method":      _holdout.get("method", "yearly"),
         }
 
     except Exception as e:
