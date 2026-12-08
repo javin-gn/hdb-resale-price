@@ -162,17 +162,20 @@ async def get_config():
 @app.get("/api/market-price-psm")
 @app.get("/market-price-psm")
 def market_price_psm(town: str, flat_type: str):
-    """Median S$/sqm over the last 3 months of data for this town and flat type."""
+    """Median S$/sqm of all sales in the last 3 months of data for this town and flat type,
+    with the sale count. Display only: the model uses its own 3-month market level."""
     town = town.upper().strip()
     flat_type = flat_type.upper().strip()
-    level = price_model.town_type_level(town, flat_type)
-    lookup = price_model.meta["market_lookup"]
+    d = price_model.display_psm(town, flat_type)
     return {
         "town": town,
         "flat_type": flat_type,
-        "hist_price_psm": level if level is not None else price_model.market_psm,
-        "source": "town_flat_type_median" if level is not None else "singapore_wide_fallback",
-        "as_of": lookup["serve_month"],
+        "hist_price_psm": d["median_psm"],
+        "n_sales": d["n_sales"],
+        "from_month": d["from_month"],
+        "to_month": d["to_month"],
+        "low_sample": d["low_sample"],
+        "source": d["source"],
     }
 
 # --- Nearby transactions (map) ---

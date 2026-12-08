@@ -107,7 +107,8 @@
                                     <div class="col-md-6">
                                         <div class="p-3 border rounded metric-card">
                                             <small class="text-muted">Recent price per sqm (town &amp; flat type)</small>
-                                            <div class="fw-bold">$<span id="hist_price_psm">500</span></div>
+                                            <div class="fw-bold">$<span id="hist_price_psm">–</span></div>
+                                            <div class="small text-muted" id="hist_psm_note"></div>
                                         </div>
                                     </div>
                                     <div class="col-md-6">
@@ -523,6 +524,23 @@
                 const psmDisplay = document.getElementById('hist_price_psm');
                 if (psmDisplay) {
                     psmDisplay.textContent = Math.round(data.hist_price_psm).toLocaleString();
+                }
+                // Period and sample size, so a figure from 1 sale is not read like one from 80
+                const ym = s => { const [y, m] = String(s).split('-'); return new Date(+y, +m - 1).toLocaleString('en-SG', { month: 'short', year: 'numeric' }); };
+                const note = document.getElementById('hist_psm_note');
+                if (note && data.n_sales !== undefined) {
+                    const period = `${ym(data.from_month)} – ${ym(data.to_month)}`;
+                    const sales = `${data.n_sales} sale${data.n_sales === 1 ? '' : 's'}`;
+                    if (data.source === 'singapore_wide_fallback') {
+                        note.textContent = `No recent sales of this type in ${town}; Singapore-wide median, ${period}`;
+                        note.className = 'small text-warning';
+                    } else if (data.low_sample) {
+                        note.textContent = `${period} · only ${sales}, indicative only`;
+                        note.className = 'small text-warning';
+                    } else {
+                        note.textContent = `${period} · ${sales}`;
+                        note.className = 'small text-muted';
+                    }
                 }
                 
                 console.log(`PSM updated via ${data.source}: ${data.hist_price_psm}`);

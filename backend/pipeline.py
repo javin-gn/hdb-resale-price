@@ -122,6 +122,27 @@ def build_market_lookup(df: pd.DataFrame) -> dict:
         "window_months": 3,
         "market_psm": float(market.loc[serve_ym]),
         "town_type_psm": {k: round(float(v), 2) for k, v in row.items()},
+        "display": build_display_psm(df),
+    }
+
+
+LOW_SAMPLE_SALES = 10
+
+
+def build_display_psm(df: pd.DataFrame, months: int = 3) -> dict:
+    """For people, not the model: plain median S$/sqm of every sale in the last `months`
+    months of data, with the number of sales, per town x flat type and Singapore-wide."""
+    last = int(df["ym"].max())
+    w = df[df["ym"] > last - months]
+    psm = w["resale_price"] / w["floor_area_sqm"]
+    keys = pd.Series([tf_key(t, f) for t, f in zip(w["town"], w["flat_type"])], index=w.index)
+    g = psm.groupby(keys)
+    fmt = lambda ym: f"{ym // 12}-{ym % 12 + 1:02d}"
+    return {
+        "from_month": fmt(last - months + 1), "to_month": fmt(last), "low_sample_below": LOW_SAMPLE_SALES,
+        "overall": {"median_psm": round(float(psm.median()), 2), "n_sales": int(len(psm))},
+        "town_type": {k: {"median_psm": round(float(m), 2), "n_sales": int(n)}
+                      for k, m, n in zip(g.median().index, g.median().values, g.size().values)},
     }
 
 

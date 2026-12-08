@@ -121,6 +121,19 @@ class PriceModel:
         v = self.town_type_psm.get(tf_key(town, flat_type))
         return None if v is None else float(v)
 
+    def display_psm(self, town: str, flat_type: str) -> dict:
+        """Plain median S$/sqm of recent sales for display, with sale count and period.
+        Falls back to the Singapore-wide figure when the town has no recent sales of that type."""
+        disp = self.meta["market_lookup"]["display"]
+        hit = disp["town_type"].get(tf_key(town, flat_type))
+        stats = hit or disp["overall"]
+        return {
+            "median_psm": stats["median_psm"], "n_sales": stats["n_sales"],
+            "from_month": disp["from_month"], "to_month": disp["to_month"],
+            "source": "town_flat_type_median" if hit else "singapore_wide_fallback",
+            "low_sample": bool(hit) and stats["n_sales"] < disp["low_sample_below"],
+        }
+
     def growth_factor(self, year: int, month: int) -> float:
         months_ahead = max(0, int(month_index(year, month)) - self.as_of_ym)
         return (1 + self.annual_growth) ** (months_ahead / 12)

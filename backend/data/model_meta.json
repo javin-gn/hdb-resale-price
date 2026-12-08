@@ -253,6 +253,501 @@
    "YISHUN|5 ROOM": 6024.59,
    "YISHUN|EXECUTIVE": 6431.51,
    "YISHUN|MULTI-GENERATION": 6829.27
+  },
+  "display": {
+   "from_month": "2026-04",
+   "to_month": "2026-06",
+   "low_sample_below": 10,
+   "overall": {
+    "median_psm": 6500.0,
+    "n_sales": 4500
+   },
+   "town_type": {
+    "ANG MO KIO|2 ROOM": {
+     "median_psm": 6886.36,
+     "n_sales": 3
+    },
+    "ANG MO KIO|3 ROOM": {
+     "median_psm": 5955.88,
+     "n_sales": 79
+    },
+    "ANG MO KIO|4 ROOM": {
+     "median_psm": 6707.32,
+     "n_sales": 59
+    },
+    "ANG MO KIO|5 ROOM": {
+     "median_psm": 9090.91,
+     "n_sales": 37
+    },
+    "BEDOK|2 ROOM": {
+     "median_psm": 7386.36,
+     "n_sales": 3
+    },
+    "BEDOK|3 ROOM": {
+     "median_psm": 5985.07,
+     "n_sales": 90
+    },
+    "BEDOK|4 ROOM": {
+     "median_psm": 6361.9,
+     "n_sales": 87
+    },
+    "BEDOK|5 ROOM": {
+     "median_psm": 6398.61,
+     "n_sales": 34
+    },
+    "BEDOK|EXECUTIVE": {
+     "median_psm": 7206.99,
+     "n_sales": 10
+    },
+    "BISHAN|3 ROOM": {
+     "median_psm": 8089.55,
+     "n_sales": 11
+    },
+    "BISHAN|4 ROOM": {
+     "median_psm": 7738.1,
+     "n_sales": 39
+    },
+    "BISHAN|5 ROOM": {
+     "median_psm": 7917.36,
+     "n_sales": 21
+    },
+    "BISHAN|EXECUTIVE": {
+     "median_psm": 8628.18,
+     "n_sales": 8
+    },
+    "BUKIT BATOK|2 ROOM": {
+     "median_psm": 8404.26,
+     "n_sales": 17
+    },
+    "BUKIT BATOK|3 ROOM": {
+     "median_psm": 6102.94,
+     "n_sales": 69
+    },
+    "BUKIT BATOK|4 ROOM": {
+     "median_psm": 6892.47,
+     "n_sales": 116
+    },
+    "BUKIT BATOK|5 ROOM": {
+     "median_psm": 7133.38,
+     "n_sales": 58
+    },
+    "BUKIT BATOK|EXECUTIVE": {
+     "median_psm": 6366.67,
+     "n_sales": 11
+    },
+    "BUKIT MERAH|1 ROOM": {
+     "median_psm": 8596.77,
+     "n_sales": 4
+    },
+    "BUKIT MERAH|2 ROOM": {
+     "median_psm": 6879.37,
+     "n_sales": 10
+    },
+    "BUKIT MERAH|3 ROOM": {
+     "median_psm": 6468.49,
+     "n_sales": 60
+    },
+    "BUKIT MERAH|4 ROOM": {
+     "median_psm": 10070.48,
+     "n_sales": 80
+    },
+    "BUKIT MERAH|5 ROOM": {
+     "median_psm": 8557.59,
+     "n_sales": 32
+    },
+    "BUKIT PANJANG|3 ROOM": {
+     "median_psm": 6531.25,
+     "n_sales": 15
+    },
+    "BUKIT PANJANG|4 ROOM": {
+     "median_psm": 5939.56,
+     "n_sales": 78
+    },
+    "BUKIT PANJANG|5 ROOM": {
+     "median_psm": 5778.69,
+     "n_sales": 39
+    },
+    "BUKIT PANJANG|EXECUTIVE": {
+     "median_psm": 6377.24,
+     "n_sales": 16
+    },
+    "BUKIT TIMAH|3 ROOM": {
+     "median_psm": 7807.74,
+     "n_sales": 2
+    },
+    "BUKIT TIMAH|4 ROOM": {
+     "median_psm": 8990.38,
+     "n_sales": 4
+    },
+    "BUKIT TIMAH|5 ROOM": {
+     "median_psm": 8758.2,
+     "n_sales": 4
+    },
+    "CENTRAL AREA|2 ROOM": {
+     "median_psm": 6923.08,
+     "n_sales": 1
+    },
+    "CENTRAL AREA|3 ROOM": {
+     "median_psm": 7890.41,
+     "n_sales": 11
+    },
+    "CENTRAL AREA|4 ROOM": {
+     "median_psm": 12765.96,
+     "n_sales": 19
+    },
+    "CENTRAL AREA|5 ROOM": {
+     "median_psm": 11323.06,
+     "n_sales": 2
+    },
+    "CHOA CHU KANG|2 ROOM": {
+     "median_psm": 9903.42,
+     "n_sales": 2
+    },
+    "CHOA CHU KANG|3 ROOM": {
+     "median_psm": 5821.21,
+     "n_sales": 14
+    },
+    "CHOA CHU KANG|4 ROOM": {
+     "median_psm": 5465.78,
+     "n_sales": 102
+    },
+    "CHOA CHU KANG|5 ROOM": {
+     "median_psm": 5415.27,
+     "n_sales": 50
+    },
+    "CHOA CHU KANG|EXECUTIVE": {
+     "median_psm": 5687.86,
+     "n_sales": 12
+    },
+    "CLEMENTI|2 ROOM": {
+     "median_psm": 7045.45,
+     "n_sales": 3
+    },
+    "CLEMENTI|3 ROOM": {
+     "median_psm": 6380.6,
+     "n_sales": 40
+    },
+    "CLEMENTI|4 ROOM": {
+     "median_psm": 9534.44,
+     "n_sales": 44
+    },
+    "CLEMENTI|5 ROOM": {
+     "median_psm": 10920.35,
+     "n_sales": 16
+    },
+    "CLEMENTI|EXECUTIVE": {
+     "median_psm": 7054.79,
+     "n_sales": 3
+    },
+    "GEYLANG|2 ROOM": {
+     "median_psm": 6787.88,
+     "n_sales": 6
+    },
+    "GEYLANG|3 ROOM": {
+     "median_psm": 5932.2,
+     "n_sales": 61
+    },
+    "GEYLANG|4 ROOM": {
+     "median_psm": 6989.25,
+     "n_sales": 45
+    },
+    "GEYLANG|5 ROOM": {
+     "median_psm": 7223.48,
+     "n_sales": 14
+    },
+    "GEYLANG|EXECUTIVE": {
+     "median_psm": 6929.53,
+     "n_sales": 4
+    },
+    "HOUGANG|2 ROOM": {
+     "median_psm": 8212.77,
+     "n_sales": 11
+    },
+    "HOUGANG|3 ROOM": {
+     "median_psm": 6701.49,
+     "n_sales": 58
+    },
+    "HOUGANG|4 ROOM": {
+     "median_psm": 6458.61,
+     "n_sales": 108
+    },
+    "HOUGANG|5 ROOM": {
+     "median_psm": 6045.64,
+     "n_sales": 38
+    },
+    "HOUGANG|EXECUTIVE": {
+     "median_psm": 6543.36,
+     "n_sales": 22
+    },
+    "JURONG EAST|2 ROOM": {
+     "median_psm": 7869.62,
+     "n_sales": 2
+    },
+    "JURONG EAST|3 ROOM": {
+     "median_psm": 5882.35,
+     "n_sales": 35
+    },
+    "JURONG EAST|4 ROOM": {
+     "median_psm": 5777.78,
+     "n_sales": 29
+    },
+    "JURONG EAST|5 ROOM": {
+     "median_psm": 5996.04,
+     "n_sales": 22
+    },
+    "JURONG EAST|EXECUTIVE": {
+     "median_psm": 6520.83,
+     "n_sales": 12
+    },
+    "JURONG WEST|2 ROOM": {
+     "median_psm": 8042.55,
+     "n_sales": 3
+    },
+    "JURONG WEST|3 ROOM": {
+     "median_psm": 5657.53,
+     "n_sales": 53
+    },
+    "JURONG WEST|4 ROOM": {
+     "median_psm": 5500.0,
+     "n_sales": 113
+    },
+    "JURONG WEST|5 ROOM": {
+     "median_psm": 5294.16,
+     "n_sales": 95
+    },
+    "JURONG WEST|EXECUTIVE": {
+     "median_psm": 5783.44,
+     "n_sales": 21
+    },
+    "KALLANG/WHAMPOA|2 ROOM": {
+     "median_psm": 6416.67,
+     "n_sales": 1
+    },
+    "KALLANG/WHAMPOA|3 ROOM": {
+     "median_psm": 6974.58,
+     "n_sales": 54
+    },
+    "KALLANG/WHAMPOA|4 ROOM": {
+     "median_psm": 10215.05,
+     "n_sales": 55
+    },
+    "KALLANG/WHAMPOA|5 ROOM": {
+     "median_psm": 8689.79,
+     "n_sales": 16
+    },
+    "KALLANG/WHAMPOA|EXECUTIVE": {
+     "median_psm": 6586.67,
+     "n_sales": 1
+    },
+    "MARINE PARADE|3 ROOM": {
+     "median_psm": 6692.31,
+     "n_sales": 11
+    },
+    "MARINE PARADE|4 ROOM": {
+     "median_psm": 7680.55,
+     "n_sales": 9
+    },
+    "MARINE PARADE|5 ROOM": {
+     "median_psm": 8867.19,
+     "n_sales": 2
+    },
+    "PASIR RIS|2 ROOM": {
+     "median_psm": 9170.21,
+     "n_sales": 2
+    },
+    "PASIR RIS|3 ROOM": {
+     "median_psm": 8558.82,
+     "n_sales": 1
+    },
+    "PASIR RIS|4 ROOM": {
+     "median_psm": 6009.62,
+     "n_sales": 42
+    },
+    "PASIR RIS|5 ROOM": {
+     "median_psm": 5777.78,
+     "n_sales": 40
+    },
+    "PASIR RIS|EXECUTIVE": {
+     "median_psm": 6130.26,
+     "n_sales": 29
+    },
+    "PUNGGOL|2 ROOM": {
+     "median_psm": 8657.19,
+     "n_sales": 23
+    },
+    "PUNGGOL|3 ROOM": {
+     "median_psm": 8144.09,
+     "n_sales": 32
+    },
+    "PUNGGOL|4 ROOM": {
+     "median_psm": 7335.14,
+     "n_sales": 150
+    },
+    "PUNGGOL|5 ROOM": {
+     "median_psm": 6922.41,
+     "n_sales": 71
+    },
+    "PUNGGOL|EXECUTIVE": {
+     "median_psm": 6185.8,
+     "n_sales": 4
+    },
+    "QUEENSTOWN|2 ROOM": {
+     "median_psm": 11542.55,
+     "n_sales": 4
+    },
+    "QUEENSTOWN|3 ROOM": {
+     "median_psm": 7151.63,
+     "n_sales": 70
+    },
+    "QUEENSTOWN|4 ROOM": {
+     "median_psm": 11376.94,
+     "n_sales": 58
+    },
+    "QUEENSTOWN|5 ROOM": {
+     "median_psm": 10386.79,
+     "n_sales": 20
+    },
+    "SEMBAWANG|2 ROOM": {
+     "median_psm": 8586.7,
+     "n_sales": 18
+    },
+    "SEMBAWANG|3 ROOM": {
+     "median_psm": 7481.34,
+     "n_sales": 22
+    },
+    "SEMBAWANG|4 ROOM": {
+     "median_psm": 6505.38,
+     "n_sales": 52
+    },
+    "SEMBAWANG|5 ROOM": {
+     "median_psm": 5636.36,
+     "n_sales": 31
+    },
+    "SEMBAWANG|EXECUTIVE": {
+     "median_psm": 5701.52,
+     "n_sales": 12
+    },
+    "SENGKANG|2 ROOM": {
+     "median_psm": 8371.15,
+     "n_sales": 12
+    },
+    "SENGKANG|3 ROOM": {
+     "median_psm": 8035.94,
+     "n_sales": 28
+    },
+    "SENGKANG|4 ROOM": {
+     "median_psm": 6935.48,
+     "n_sales": 139
+    },
+    "SENGKANG|5 ROOM": {
+     "median_psm": 6169.19,
+     "n_sales": 94
+    },
+    "SENGKANG|EXECUTIVE": {
+     "median_psm": 6384.62,
+     "n_sales": 17
+    },
+    "SERANGOON|3 ROOM": {
+     "median_psm": 6992.19,
+     "n_sales": 18
+    },
+    "SERANGOON|4 ROOM": {
+     "median_psm": 7352.15,
+     "n_sales": 18
+    },
+    "SERANGOON|5 ROOM": {
+     "median_psm": 6672.27,
+     "n_sales": 11
+    },
+    "SERANGOON|EXECUTIVE": {
+     "median_psm": 7619.05,
+     "n_sales": 3
+    },
+    "TAMPINES|2 ROOM": {
+     "median_psm": 9957.45,
+     "n_sales": 1
+    },
+    "TAMPINES|3 ROOM": {
+     "median_psm": 6768.79,
+     "n_sales": 74
+    },
+    "TAMPINES|4 ROOM": {
+     "median_psm": 6634.62,
+     "n_sales": 169
+    },
+    "TAMPINES|5 ROOM": {
+     "median_psm": 6628.82,
+     "n_sales": 104
+    },
+    "TAMPINES|EXECUTIVE": {
+     "median_psm": 6614.29,
+     "n_sales": 34
+    },
+    "TOA PAYOH|2 ROOM": {
+     "median_psm": 6800.0,
+     "n_sales": 3
+    },
+    "TOA PAYOH|3 ROOM": {
+     "median_psm": 5675.2,
+     "n_sales": 86
+    },
+    "TOA PAYOH|4 ROOM": {
+     "median_psm": 11046.51,
+     "n_sales": 67
+    },
+    "TOA PAYOH|5 ROOM": {
+     "median_psm": 8568.6,
+     "n_sales": 21
+    },
+    "TOA PAYOH|EXECUTIVE": {
+     "median_psm": 6671.23,
+     "n_sales": 2
+    },
+    "WOODLANDS|2 ROOM": {
+     "median_psm": 7872.34,
+     "n_sales": 3
+    },
+    "WOODLANDS|3 ROOM": {
+     "median_psm": 6075.15,
+     "n_sales": 32
+    },
+    "WOODLANDS|4 ROOM": {
+     "median_psm": 5650.0,
+     "n_sales": 163
+    },
+    "WOODLANDS|5 ROOM": {
+     "median_psm": 5413.22,
+     "n_sales": 106
+    },
+    "WOODLANDS|EXECUTIVE": {
+     "median_psm": 6153.41,
+     "n_sales": 41
+    },
+    "YISHUN|2 ROOM": {
+     "median_psm": 7744.68,
+     "n_sales": 8
+    },
+    "YISHUN|3 ROOM": {
+     "median_psm": 6317.05,
+     "n_sales": 74
+    },
+    "YISHUN|4 ROOM": {
+     "median_psm": 5857.14,
+     "n_sales": 129
+    },
+    "YISHUN|5 ROOM": {
+     "median_psm": 5840.71,
+     "n_sales": 37
+    },
+    "YISHUN|EXECUTIVE": {
+     "median_psm": 6166.1,
+     "n_sales": 8
+    },
+    "YISHUN|MULTI-GENERATION": {
+     "median_psm": 6829.27,
+     "n_sales": 1
+    }
+   }
   }
  }
 }
