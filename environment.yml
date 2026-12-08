@@ -23,7 +23,6 @@ dependencies:
       - sentence-transformers>=3.0
       - datasets
       - textblob
-      - streamlit
       - python-dotenv
       - fastapi 
       - uvicorn 
