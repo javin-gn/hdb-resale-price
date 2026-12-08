@@ -67,8 +67,10 @@ requirements-dev.txt  Full training / notebook dependencies
 4. If the service URL is not `https://hdb-resale-price-gs1j.onrender.com`, update `frontend/config.js`.
 
 **Keeping it awake:** free Render services sleep after 15 minutes without traffic (first request then takes ~50s).
-The free plan's 750 instance-hours/month covers one service running 24/7, so a free uptime monitor
-(e.g. UptimeRobot or cron-job.org) calling `/health` every 10 minutes keeps it warm.
+The free plan's 750 instance-hours/month covers one service running 24/7, so
+`.github/workflows/keep-render-awake.yml` calls `/health` every 10 minutes to keep it warm.
+GitHub can run scheduled jobs late and disables them after 60 days without repo activity; if that is a problem,
+use a free uptime monitor (e.g. UptimeRobot or cron-job.org) on the same URL instead.
 
 ### Frontend (Vercel)
 1. In Vercel: **Add New → Project**, import the repo, set **Root Directory** to `frontend`, Framework Preset **Other** (no build command).
