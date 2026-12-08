@@ -21,7 +21,7 @@ from typing import Optional
 
 from model_core import (
     MATURE_ESTATES, CAT_COLS, NUM_COLS, FEATURE_COLS, GROWTH_TREND_MONTHS, MODEL_FILE, META_FILE, trend_growth,
-    month_index, trailing_market_levels, tf_key, to_model_frame, PriceModel, save_booster,
+    month_index, trailing_market_levels, tf_key, to_model_frame, PriceModel, save_booster, RECENT_TX_FILE,
 )
 
 TARGET_COL = "resale_price"
@@ -310,7 +310,6 @@ def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_
           f"median APE {h['median_ape']:.2%}  R2 {h['r2']:.4f}")
 
 
-RECENT_TX_FILE = "recent_transactions.csv.gz"
 RECENT_TX_MONTHS = 24
 
 

@@ -78,15 +78,49 @@ jobs:
           EOF
           python -c "from model_core import PriceModel; PriceModel('data')"   # the API can load it
 
-      - name: Commit and push
-        if: steps.after.outputs.trained_through != steps.before.outputs.trained_through || inputs.force
+      - name: Test the API with the new model
         run: |
+          pip install pytest
+          python -m pytest -q tests
+
+      # The model (~12 MB) and recent sales (~1 MB) change every month, so they go to a GitHub Release
+      # instead of git history. model_meta.json (in git) records the release URL and each file's SHA-256;
+      # the API downloads and checks them at startup (model_core.ensure_artefacts).
+      - name: Publish model files and commit
+        if: steps.after.outputs.trained_through != steps.before.outputs.trained_through || inputs.force
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRAINED_THROUGH: ${{ steps.after.outputs.trained_through }}
+          SUMMARY: ${{ steps.after.outputs.summary }}
+        run: |
+          TAG="model-${TRAINED_THROUGH}-run${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" data/model.txt.gz data/recent_transactions.csv.gz \
+            --target "$GITHUB_SHA" --latest=false \
+            --title "Model trained through ${TRAINED_THROUGH}" --notes "Holdout: ${SUMMARY}"
+
+          python - "$TAG" <<'EOF'
+          import json, os, sys
+          from model_core import RELEASED_FILES, sha256_file
+          tag = sys.argv[1]
+          m = json.load(open("data/model_meta.json"))
+          m["release"] = {
+              "tag": tag,
+              "base_url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}",
+              "files": {n: sha256_file(f"data/{n}") for n in RELEASED_FILES},
+          }
+          json.dump(m, open("data/model_meta.json", "w"), indent=1)
+          EOF
+
+          # Prove the release downloads and loads before pointing the app at it
+          mkdir -p "$RUNNER_TEMP/fresh" && cp data/model_meta.json "$RUNNER_TEMP/fresh/"
+          python -c "import sys; from model_core import PriceModel; PriceModel(sys.argv[1])" "$RUNNER_TEMP/fresh"
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm --cached -q --ignore-unmatch data/model.txt.gz data/recent_transactions.csv.gz
           git add data/ outputs/
           if git diff --cached --quiet; then echo "Nothing changed"; exit 0; fi
-          git commit -m "Retrain on data through ${{ steps.after.outputs.trained_through }}" \
-                     -m "Holdout: ${{ steps.after.outputs.summary }}"
+          git commit -m "Retrain on data through ${TRAINED_THROUGH}" -m "Holdout: ${SUMMARY}" -m "Model files: release ${TAG}"
           git pull --rebase origin main
           git push origin HEAD:main
 

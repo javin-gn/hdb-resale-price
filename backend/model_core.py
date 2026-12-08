@@ -13,8 +13,11 @@ Keep this module free of training-only dependencies: it is imported by the API.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import os
+import time
+import urllib.request
 
 import lightgbm as lgb
 import numpy as np
@@ -117,13 +120,62 @@ def load_booster(path: str) -> lgb.Booster:
         return lgb.Booster(model_str=f.read())
 
 
+RECENT_TX_FILE = "recent_transactions.csv.gz"
+RELEASED_FILES = (MODEL_FILE, RECENT_TX_FILE)   # too big to commit every month: stored as GitHub Release assets
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_artefacts(data_dir: str, meta: dict) -> None:
+    """Download the files listed in meta["release"] if they are missing or don't match their checksum.
+
+    The monthly retrain uploads model.txt.gz and recent_transactions.csv.gz to a GitHub Release and
+    records the release URL and SHA-256 of each file in model_meta.json, which stays in git. A
+    model_meta.json without a "release" block (e.g. after a local pipeline run) uses local files as they are.
+    """
+    release = meta.get("release")
+    if not release:
+        return
+    for name, sha in release["files"].items():
+        path = os.path.join(data_dir, name)
+        if os.path.exists(path) and sha256_file(path) == sha:
+            continue
+        url = f"{release['base_url']}/{name}"
+        tmp = path + ".download"
+        for attempt in range(1, 4):
+            try:
+                print(f"Downloading {url} (attempt {attempt}) ...")
+                with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f:
+                    while chunk := r.read(1 << 20):
+                        f.write(chunk)
+                got = sha256_file(tmp)
+                if got != sha:
+                    raise ValueError(f"checksum mismatch for {name}: got {got[:12]}, expected {sha[:12]}")
+                os.replace(tmp, path)
+                break
+            except Exception as e:
+                print(f"  failed: {e}")
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                if attempt == 3:
+                    raise RuntimeError(f"Could not download {name} from {url}") from e
+                time.sleep(5 * attempt)
+
+
 class PriceModel:
     """Loads model.txt.gz + model_meta.json and turns request rows into prices."""
 
     def __init__(self, data_dir: str):
-        self.booster = load_booster(os.path.join(data_dir, MODEL_FILE))
         with open(os.path.join(data_dir, META_FILE)) as f:
             self.meta = json.load(f)
+        ensure_artefacts(data_dir, self.meta)
+        self.booster = load_booster(os.path.join(data_dir, MODEL_FILE))
         lookup = self.meta["market_lookup"]
         self.as_of_ym = int(lookup["serve_ym"])   # first month after the training data
         self.market_psm = float(lookup["market_psm"])

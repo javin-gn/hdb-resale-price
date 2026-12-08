@@ -5,3 +5,8 @@ __pycache__/
 .ipynb_checkpoints/
 .DS_Store
 .vercel
+
+# Monthly model files live in GitHub Releases (see .github/workflows/monthly-retrain.yml)
+backend/data/model.txt.gz
+backend/data/recent_transactions.csv.gz
+backend/data/*.download

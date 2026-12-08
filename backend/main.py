@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pydantic import BaseModel
 import pandas as pd
 import numpy as np
-from model_core import PriceModel, month_index, remaining_lease_years, SCENARIO_LONG_RUN_GROWTH
+from model_core import PriceModel, RECENT_TX_FILE, month_index, remaining_lease_years, SCENARIO_LONG_RUN_GROWTH
 from datetime import date
 from typing import Optional
 # Resolve paths relative to this file so the app works regardless of the CWD
@@ -184,7 +184,7 @@ def market_price_psm(town: str, flat_type: str):
 
 # --- Nearby transactions (map) ---
 # Written by pipeline.py: the last 24 months of sales with coordinates.
-RECENT_TX = pd.read_csv(os.path.join(DATA_DIR, "recent_transactions.csv.gz"))
+RECENT_TX = pd.read_csv(os.path.join(DATA_DIR, RECENT_TX_FILE))  # downloaded with the model if released
 RECENT_TX["psm"] = RECENT_TX["resale_price"] / RECENT_TX["floor_area_sqm"]
 _TX_LAT = np.radians(RECENT_TX["lat"].to_numpy())
 _TX_LON = np.radians(RECENT_TX["lon"].to_numpy())

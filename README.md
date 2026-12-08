@@ -95,6 +95,17 @@ It commits the new model only if data.gov.sg has a newer month and the holdout
 still passes (MAPE < 6%, R² > 0.95); the push redeploys Render and Vercel. It needs the repository secrets
 `ONEMAP_EMAIL` and `ONEMAP_PASSWORD` (Settings → Secrets and variables → Actions) to geocode new blocks.
 
+**Where the model files live:** `model.txt.gz` (~12 MB) and `recent_transactions.csv.gz` (~1 MB) change every
+month, so the retrain uploads them to a GitHub Release (`model-<month>-run<n>`) instead of committing them.
+`data/model_meta.json`, which stays in git, records the release URL and each file's SHA-256. At startup the API
+downloads any file that is missing or doesn't match its checksum (`ensure_artefacts` in `model_core.py`), so each
+commit always runs with exactly the model it was released with. A local `python pipeline.py` writes a
+`model_meta.json` without a release, and the API then uses the local files as they are.
+
+**Tests:** `.github/workflows/tests.yml` runs on every push and pull request: API tests against the real model
+(`backend/tests`, run locally with `cd backend && python -m pytest -q tests`) and a syntax check of the
+frontend's JavaScript. The monthly retrain runs the same API tests before it publishes a model.
+
 ---
 
 ## 🛠️ Tech Stack
@@ -110,11 +121,13 @@ still passes (MAPE < 6%, R² > 0.95); the push redeploys Render and Vercel. It n
 ## 📁 Project Structure
 ```
 backend/            FastAPI API → Render
-  main.py           API endpoints (/api/predict, /api/search, /api/calculate, /api/config, /api/market-price-psm, /api/nearby)
+  main.py           API endpoints (/api/predict, /api/projection, /api/search, /api/calculate, /api/config, /api/market-price-psm, /api/nearby)
   feature_generator.py
   model_core.py     Shared feature + prediction logic (used by the API and by training)
   pipeline.py       Data download, geocoding and model training (writes data/ and outputs/)
-  data/             model.txt.gz, model_meta.json (metrics + market lookup), recent_transactions.csv.gz, geocoding caches
+  data/             model_meta.json (metrics, market lookup, release of the model files), geocoding caches;
+                    model.txt.gz and recent_transactions.csv.gz are downloaded from a GitHub Release
+  tests/            API tests (pytest)
   requirements.txt  Slim runtime deps
   Dockerfile        Optional container image (Koyeb, Cloud Run, etc.)
 frontend/           Static site → Vercel
