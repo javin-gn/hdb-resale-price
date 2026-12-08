@@ -1,31 +1,119 @@
 {
   "LightGBM_relative_to_market": {
-    "holdout_year": 2026,
-    "mae_sgd": 27246.95,
-    "rmse_sgd": 41147.03,
-    "mape": 0.0407,
-    "median_ape": 0.0307,
-    "r2": 0.9653,
-    "folds": [
+    "headline": "month-by-month: retrained before each month, predicting only that month (as deployed)",
+    "test_period": "2025-12..2026-11",
+    "test_rows": 25925,
+    "mae_sgd": 24414.68,
+    "rmse_sgd": 35181.07,
+    "mape": 0.0368,
+    "median_ape": 0.0282,
+    "r2": 0.9745,
+    "months": [
       {
-        "mae": 24665.9668,
-        "rmse": 34444.5859,
-        "mape": 0.0379,
-        "r2": 0.9715,
+        "month": "2025-12",
+        "test_rows": 2024,
+        "mape": 0.0358,
+        "median_ape": 0.0278,
+        "bias": 0.0054
+      },
+      {
+        "month": "2026-01",
+        "test_rows": 2338,
+        "mape": 0.0355,
+        "median_ape": 0.0276,
+        "bias": 0.0036
+      },
+      {
+        "month": "2026-02",
+        "test_rows": 1661,
+        "mape": 0.0347,
+        "median_ape": 0.0275,
+        "bias": 0.0046
+      },
+      {
+        "month": "2026-03",
+        "test_rows": 2042,
+        "mape": 0.0358,
+        "median_ape": 0.0268,
+        "bias": 0.0025
+      },
+      {
+        "month": "2026-04",
+        "test_rows": 1933,
+        "mape": 0.0359,
+        "median_ape": 0.0277,
+        "bias": 0.0071
+      },
+      {
+        "month": "2026-05",
+        "test_rows": 2126,
+        "mape": 0.0372,
+        "median_ape": 0.0279,
+        "bias": 0.005
+      },
+      {
+        "month": "2026-06",
+        "test_rows": 2124,
+        "mape": 0.0362,
+        "median_ape": 0.0278,
+        "bias": 0.0048
+      },
+      {
+        "month": "2026-07",
+        "test_rows": 2647,
+        "mape": 0.0367,
+        "median_ape": 0.0277,
+        "bias": 0.0076
+      },
+      {
+        "month": "2026-08",
+        "test_rows": 2518,
+        "mape": 0.0375,
+        "median_ape": 0.029,
+        "bias": 0.0061
+      },
+      {
+        "month": "2026-09",
+        "test_rows": 2238,
+        "mape": 0.0375,
+        "median_ape": 0.0291,
+        "bias": 0.0012
+      },
+      {
+        "month": "2026-10",
+        "test_rows": 2168,
+        "mape": 0.0392,
+        "median_ape": 0.03,
+        "bias": -0.0028
+      },
+      {
+        "month": "2026-11",
+        "test_rows": 2106,
+        "mape": 0.0383,
+        "median_ape": 0.0291,
+        "bias": -0.0037
+      }
+    ],
+    "yearly_folds": [
+      {
+        "mae": 24596.8184,
+        "rmse": 34310.7198,
+        "mape": 0.0378,
+        "r2": 0.9717,
         "median_ape": 0.0298,
         "test_year": 2025,
         "test_rows": 25084,
-        "trees": 2279
+        "trees": 3100
       },
       {
-        "mae": 27246.9544,
-        "rmse": 41147.0263,
-        "mape": 0.0407,
-        "r2": 0.9653,
-        "median_ape": 0.0307,
+        "mae": 27189.7505,
+        "rmse": 40830.2977,
+        "mape": 0.0406,
+        "r2": 0.9658,
+        "median_ape": 0.0305,
         "test_year": 2026,
         "test_rows": 23901,
-        "trees": 2793
+        "trees": 3386
       }
     ]
   }
