@@ -37,12 +37,30 @@ capped at ±10% a year (the app shows the rate used). Backtested from 2019 to 20
 3% a year at every horizon. On Jul–Dec 2026 sales, predicting with the model trained to June, it cut MAPE from
 4.16% to 4.06% and halved the over-prediction (+2.0% → +0.9% by December) as the market flattened.
 
-Evaluated walk-forward (train on all earlier years, test on the next one):
+**Accuracy as the app runs it: about 3.7% MAPE, 2.9% median error.** The app retrains every month, so it was
+tested the same way: for each month of 2026, a model trained on all earlier sales predicts only that month.
 
-| Test period | MAE | MAPE | Median % error | R² |
-|---|---|---|---|---|
-| 2025 | S$24,462 | 3.75% | 2.95% | 0.972 |
-| 2026 (Jan–Jun) | S$24,332 | 3.76% | 2.84% | 0.974 |
+| 2026 (Jan–Nov), 21,858 sales | MAPE | Median % error | Average bias |
+|---|---|---|---|
+| Retrained before each month (as deployed) | 3.73% | 2.85% | +0.2% |
+| One model trained to Dec 2025, predicting the whole year | 4.04% | 3.06% | +0.4% |
+
+Monthly results stayed between 3.5% and 4.0%, highest in Oct–Nov 2026 as the market dipped. This check ran
+once, locally; 2026 sales at blocks newly geocoded by the pipeline (~2,000) were not in that local dataset.
+
+**Stability across years.** One model per year, trained on all earlier years and tested on that full year:
+
+| Test year | Sales | MAPE | Median % error |
+|---|---|---|---|
+| 2022 (boom) | 26,720 | 4.05% | 3.23% |
+| 2023 | 25,754 | 3.74% | 2.90% |
+| 2024 | 27,832 | 3.61% | 2.86% |
+| 2025 | 25,084 | 3.79% | 2.98% |
+| 2026 (Jan–Nov, levelling off) | 23,901 | 4.07% | 3.07% |
+
+Error is about 4% in years when the market turns and 3.6–3.8% otherwise. 2022–2024 were checked once,
+locally; 2025–2026 are from the model trained through November 2026. The monthly retrain re-checks only the
+last two years and writes them to `backend/outputs/evaluation_report.json` (MAE, RMSE and R² are there too).
 
 MAPE is the mean % error; the median is lower because a minority of unusual sales (renovation, view, motivated
 buyers, none of which are in the public data) pull the mean up.
