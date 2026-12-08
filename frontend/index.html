@@ -607,7 +607,8 @@
                 mall_count: parseInt(document.getElementById('mallCount').textContent) || 0,
                 malls_within_500m: parseInt(document.getElementById('mallsWithin500m').textContent) || 0,
                 dist_cbd_km: cleanDist('dist_cbd_km'),
-                flat_age: currentYear - parseInt(document.getElementById('year').value), 
+                // Age at the valuation date. The API derives lease and maturity itself; this is informational.
+                flat_age: parseInt(document.getElementById('year').value) - (parseInt(document.getElementById('leaseCommenceDate').textContent) || 2022),
                 hist_price_psm: parseFloat(document.getElementById('hist_price_psm').textContent.replace(/,/g, '')) || 0
                
             };

@@ -1,7 +1,9 @@
 import os
+import sys
 import json
 import time
 import math
+import argparse
 import pandas as pd
 import numpy as np
 import requests
@@ -9,58 +11,30 @@ from dotenv import load_dotenv
 from pprint import pprint
 from datetime import datetime
 import pyproj
-import shap
 from datetime import date
 
-import matplotlib.pyplot as plt
-import seaborn as sns
 import warnings
 
-from sklearn.model_selection import TimeSeriesSplit
-from sklearn.compose import ColumnTransformer
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OrdinalEncoder, StandardScaler
-from sklearn.impute import SimpleImputer
 import lightgbm as lgb
-from lightgbm import LGBMRegressor, early_stopping, log_evaluation
-
-from sklearn.metrics import mean_absolute_error, r2_score, mean_absolute_percentage_error, root_mean_squared_error, mean_squared_error
-from sklearn.model_selection import cross_val_score
-import pickle
+from sklearn.metrics import mean_absolute_error, r2_score, mean_absolute_percentage_error, mean_squared_error
 from typing import Optional
 
+from model_core import (
+    MATURE_ESTATES, CAT_COLS, NUM_COLS, FEATURE_COLS, DEFAULT_ANNUAL_GROWTH, MODEL_FILE, META_FILE,
+    month_index, trailing_market_levels, tf_key, to_model_frame, PriceModel, save_booster,
+)
 
-# --- FEATURE SELECTION & SEPARATION ---
-
-MATURE_ESTATES = {
-    "ANG MO KIO","BEDOK","BISHAN","BUKIT MERAH","BUKIT TIMAH","CENTRAL AREA",
-    "CLEMENTI","GEYLANG","KALLANG/WHAMPOA","MARINE PARADE","PASIR RIS",
-    "QUEENSTOWN","SERANGOON","TAMPINES","TOA PAYOH",
-}
- 
-
-# Select the structural numeric values you generated
-FEATURE_COLS = [
-# Original
-"year", "month_num",
-"floor_area_sqm", "storey_mid", "flat_age", "remaining_lease_yrs", "hist_price_psm",
-"lease_commence_date", "is_mature",
-"town", "flat_type", "flat_model",
-# New geospatial
-"dist_to_closest_mrt_km",
-"dist_to_closest_shopping_mall_km",
-"dist_to_closest_primary_school_km",
-'dist_cbd_km',
-'primary_schools_within_1km', 
-'primary_schools_within_2km', 
-'mrt_within_500m', 
-'mrt_within_1km',
-'malls_within_500m', 
-'malls_within_1km',
-'min_distance_to_regional_hub_km'
-]
 TARGET_COL = "resale_price"
+CBD_LAT, CBD_LNG = 1.2841, 103.8516  # Raffles Place MRT
 
+# LightGBM settings. The number of trees is chosen by early stopping.
+LGB_PARAMS = dict(
+    objective="regression", learning_rate=0.05, num_leaves=127, min_child_samples=20,
+    subsample=0.8, subsample_freq=1, colsample_bytree=0.8, reg_lambda=1.0,
+    max_cat_to_onehot=64, n_jobs=-1, verbose=-1, seed=42,
+)
+MAX_TREES = 6000
+EARLY_STOP_MONTHS = 6   # last N months of each training window are used to pick the tree count
 
 
 # A. Parse Complex Remaining Lease strings (e.g., '61 years 04 months')
@@ -73,6 +47,13 @@ def parse_remaining_lease(s) -> float:
     except Exception:
         return np.nan
 
+
+def _haversine_km(lat1, lon1, lat2, lon2):
+    p1, p2 = np.radians(lat1), np.radians(lat2)
+    a = np.sin((p2 - p1) / 2) ** 2 + np.cos(p1) * np.cos(p2) * np.sin(np.radians(lon2 - lon1) / 2) ** 2
+    return 6371 * 2 * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
+
+
 def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
 
@@ -83,11 +64,12 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     df["month"]     = pd.to_datetime(df["month"])
     df["year"]      = df["month"].dt.year
     df["month_num"] = df["month"].dt.month
+    df["ym"]        = month_index(df["year"], df["month_num"])
 
     # Numerics
     df["floor_area_sqm"]      = pd.to_numeric(df["floor_area_sqm"], errors="coerce")
     df["lease_commence_date"] = pd.to_numeric(df["lease_commence_date"], errors="coerce")
-    df["storey_mid"]          =  df['storey_range'].apply(lambda x: sum(map(int, str(x).split(' TO '))) / 2)
+    df["storey_mid"]          = df["storey_range"].apply(lambda x: sum(map(int, str(x).split(" TO "))) / 2)
 
     # Remaining lease
     if "remaining_lease" in df.columns:
@@ -95,483 +77,195 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     else:
         df["remaining_lease_yrs"] = 99 - (df["year"] - df["lease_commence_date"])
 
-    # Derived
-    df["is_mature"]       = df["town"].str.upper().isin(MATURE_ESTATES).astype(int)
-    df["flat_age"]        = df["year"] - df["lease_commence_date"]
-  
+    df["town"]      = df["town"].str.upper().str.strip()
+    df["flat_type"] = df["flat_type"].str.upper().str.strip()
+    df["is_mature"] = df["town"].isin(MATURE_ESTATES).astype(int)
 
-    # Sort by month first — rolling lag MUST be computed in chronological order
-    # or shift(1) will leak future prices into earlier rows.
-    df = df.sort_values("month").reset_index(drop=True)
-    df["price_psm"]      = df["resale_price"] / df["floor_area_sqm"]   # temp column
-    df["hist_price_psm"] = df.groupby(["town","flat_type"])["price_psm"].transform(lambda x: x.shift(1).rolling(6, min_periods=1).median())
-    df = df.drop(columns=["price_psm"])   # never enters the model
+    if "dist_cbd_km" not in df.columns:
+        df["dist_cbd_km"] = _haversine_km(df["lat"], df["lon"], CBD_LAT, CBD_LNG)
 
-
-    # Categoricals
-    for col in ["town", "flat_type", "flat_model"]:
-        df[col] = df[col].astype("category")
-
-    
     # Drop rows missing critical fields
-    critical = ["resale_price","floor_area_sqm","storey_mid","remaining_lease_yrs",
-                "dist_to_closest_mrt_km","dist_to_closest_shopping_mall_km","dist_to_closest_primary_school_km"]
+    critical = ["resale_price", "floor_area_sqm", "storey_mid", "remaining_lease_yrs",
+                "dist_to_closest_mrt_km", "dist_to_closest_shopping_mall_km", "dist_to_closest_primary_school_km"]
     df = df.dropna(subset=critical)
+
+    df = add_market_features(df)
     print(f"      → {len(df):,} rows after cleaning")
     return df
 
-def get_preprocessor():
 
-    num_cols = [
-        "year","month_num","floor_area_sqm","storey_mid","remaining_lease_yrs",
-        "lease_commence_date", "flat_age", "is_mature",
-        "dist_to_closest_mrt_km",
-        "dist_to_closest_shopping_mall_km",
-        "dist_to_closest_primary_school_km",
-        'min_distance_to_regional_hub_km',
-        'dist_cbd_km',
-        'primary_schools_within_1km', 
-        'primary_schools_within_2km', 
-        'mrt_within_500m', 
-        'mrt_within_1km',
-        'malls_within_500m', 
-        'malls_within_1km',
-        'hist_price_psm'
+def add_market_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Market S$/sqm (mkt_psm) and town x flat_type S$/sqm relative to it (tf_rel),
+    both from the previous 3 months only. The serving lookup is built the same way."""
+    df = df.copy()
+    psm = df["resale_price"] / df["floor_area_sqm"]
+    market, town_type = trailing_market_levels(df["ym"], psm, df["town"], df["flat_type"])
+    df["mkt_psm"] = df["ym"].map(market)
+    keys = [tf_key(t, f) for t, f in zip(df["town"], df["flat_type"])]
+    stacked = town_type.stack().rename("tf_psm")          # (ym, key) -> value
+    idx = pd.MultiIndex.from_arrays([df["ym"].to_numpy(), keys])
+    df["tf_psm"] = stacked.reindex(idx).to_numpy()
+    df["tf_rel"] = df["tf_psm"] / df["mkt_psm"]
+    # The first month has no history to compare against
+    return df.dropna(subset=["mkt_psm"])
 
 
-    ]
-    cat_cols = ["town","flat_type","flat_model"]
-
-    ct = ColumnTransformer([
-        ("num", Pipeline([
-            ("imp", SimpleImputer(strategy="median")),
-            ("sc",  StandardScaler()),
-        ]), num_cols),
-        ("cat", Pipeline([
-            ("imp", SimpleImputer(strategy="most_frequent")),
-            ("enc", OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)),
-        ]), cat_cols),
-    ])
-    # Emit a DataFrame (with column names) instead of a bare numpy array.
-    # This prevents LightGBM's "X does not have valid feature names" warning
-    # and ensures feature names match between fit and predict.
-    ct.set_output(transform="pandas")
-    return ct
+def build_market_lookup(df: pd.DataFrame) -> dict:
+    """Values the API uses for new predictions: the trailing levels for the month after the data ends."""
+    psm = df["resale_price"] / df["floor_area_sqm"]
+    market, town_type = trailing_market_levels(df["ym"], psm, df["town"], df["flat_type"])
+    serve_ym = int(df["ym"].max()) + 1
+    row = town_type.loc[serve_ym].dropna()
+    return {
+        "serve_ym": serve_ym,
+        "serve_month": f"{serve_ym // 12}-{serve_ym % 12 + 1:02d}",
+        "window_months": 3,
+        "market_psm": float(market.loc[serve_ym]),
+        "town_type_psm": {k: round(float(v), 2) for k, v in row.items()},
+    }
 
 
-def train_models(df: pd.DataFrame):
+def _categories(df: pd.DataFrame) -> dict:
+    return {c: sorted(df[c].astype(str).str.strip().unique().tolist()) for c in CAT_COLS}
 
-    # ── Time-series split ─────────────────────────────────────────────────────
-    df = df.sort_values("month").reset_index(drop=True)
-    years   = sorted(df["year"].unique())
-    n_years = len(years)
-    if n_years < 2:
-        raise ValueError(f"Need at least 2 years of data, got {n_years}")
 
-    cutoff_year = years[-1]
-    train_mask  = df["year"] < cutoff_year
-    test_mask   = df["year"] == cutoff_year
+def _target(d: pd.DataFrame) -> np.ndarray:
+    return np.log(d[TARGET_COL] / (d["mkt_psm"] * d["floor_area_sqm"])).to_numpy()
 
-    X_tr = df.loc[train_mask, FEATURE_COLS]
-    y_tr = df.loc[train_mask, TARGET_COL]
-    X_te = df.loc[test_mask,  FEATURE_COLS]
-    y_te = df.loc[test_mask,  TARGET_COL]
 
-    print(f"[4/7] Time-series split:")
-    print(f"      Train : {years[0]}--{years[-2]}  ({len(X_tr):,} rows)")
-    print(f"      Test  : {cutoff_year}            ({len(X_te):,} rows)")
-    print(f"      Strategy: log(price) target -- symmetrises percentage errors")
+def _to_price(pred_log_rel: np.ndarray, d: pd.DataFrame) -> np.ndarray:
+    return np.exp(pred_log_rel) * d["mkt_psm"].to_numpy() * d["floor_area_sqm"].to_numpy()
 
-    # Log-transform the target.
-    # Predicting log(price) then exp()-ing back makes the loss treat a
-    # S$20K error on a S$300K flat the same percentage-wise as on a S$700K flat.
-    # Do NOT combine with objective="mape" -- that double-penalises on log scale.
-    y_tr_log = np.log(y_tr)
 
-    def make_pipe():
-        return Pipeline([
-            ("pre", get_preprocessor()),
-            ("m", lgb.LGBMRegressor(
-                n_estimators=800,
-                learning_rate=0.03,
-                num_leaves=127,
-                subsample=0.8,
-                colsample_bytree=0.8,
-                min_child_samples=20,
-                reg_alpha=0.1,
-                reg_lambda=0.1,
-                n_jobs=-1,
-                random_state=42,
-                verbose=-1,
-                # Default rmse objective on log-target is correct --
-                # minimising rmse in log-space ~= minimising relative errors in raw space.
-            )),
-        ])
+def _fit(tr: pd.DataFrame, categories: dict, n_trees: Optional[int] = None):
+    """Fit on tr. If n_trees is None, pick it by early stopping on the window's last months, then refit on all of tr."""
+    if n_trees is None:
+        cut = tr["ym"].max() - EARLY_STOP_MONTHS
+        a, b = tr[tr["ym"] <= cut], tr[tr["ym"] > cut]
+        dtr = lgb.Dataset(to_model_frame(a, categories), _target(a))
+        dva = lgb.Dataset(to_model_frame(b, categories), _target(b), reference=dtr)
+        probe = lgb.train(LGB_PARAMS, dtr, MAX_TREES, valid_sets=[dva],
+                          callbacks=[lgb.early_stopping(200, verbose=False)])
+        n_trees = probe.best_iteration
+    booster = lgb.train(LGB_PARAMS, lgb.Dataset(to_model_frame(tr, categories), _target(tr)), n_trees)
+    return booster, n_trees
 
-    # ── Walk-forward CV ───────────────────────────────────────────────────────
-    print(f"      Walk-forward CV ({n_years - 1} folds):")
-    cv_scores = {"mae": [], "r2": [], "mape": []}
 
-    for i in range(1, n_years):
-        cv_train_years = years[:i]
-        cv_val_year    = years[i]
-        cv_tr_mask     = df["year"].isin(cv_train_years)
-        cv_val_mask    = df["year"] == cv_val_year
+def _metrics(y, p) -> dict:
+    return {"mae": float(mean_absolute_error(y, p)), "rmse": float(np.sqrt(mean_squared_error(y, p))),
+            "mape": float(mean_absolute_percentage_error(y, p)), "r2": float(r2_score(y, p))}
 
-        cv_X_tr  = df.loc[cv_tr_mask,  FEATURE_COLS]
-        cv_y_tr  = np.log(df.loc[cv_tr_mask,  TARGET_COL])
-        cv_X_val = df.loc[cv_val_mask, FEATURE_COLS]
-        cv_y_val = df.loc[cv_val_mask, TARGET_COL]
 
-        p = make_pipe()
-        p.fit(cv_X_tr, cv_y_tr)
-        cv_preds = np.exp(p.predict(cv_X_val))
+def train_models(df: pd.DataFrame, eval_years: int = 2):
+    """Walk-forward evaluation on the last `eval_years` calendar years, then a final
+    model trained on all data (that is the one deployed)."""
+    df = df.sort_values("ym").reset_index(drop=True)
+    categories = _categories(df)
+    years = sorted(df["year"].unique())
+    if len(years) < eval_years + 1:
+        raise ValueError(f"Need at least {eval_years + 1} years of data, got {len(years)}")
 
-        fold_mae  = mean_absolute_error(cv_y_val, cv_preds)
-        fold_r2   = r2_score(cv_y_val, cv_preds)
-        fold_mape = mean_absolute_percentage_error(cv_y_val, cv_preds)
-        cv_scores["mae"].append(fold_mae)
-        cv_scores["r2"].append(fold_r2)
-        cv_scores["mape"].append(fold_mape)
-        print(f"        Fold {i}: train {years[0]}--{cv_train_years[-1]} "
-              f"-> val {cv_val_year} | "
-              f"MAE S${fold_mae:,.0f}  R2 {fold_r2*100:.2f}%  MAPE {fold_mape:.1%}")
+    print("[4/7] Walk-forward evaluation (target = log price relative to the 3-month market level):")
+    folds, last = [], None
+    for test_year in years[-eval_years:]:
+        tr, te = df[df["year"] < test_year], df[df["year"] == test_year]
+        t0 = time.time()
+        booster, n_trees = _fit(tr, categories)
+        preds = _to_price(booster.predict(to_model_frame(te, categories)), te)
+        m = _metrics(te[TARGET_COL], preds)
+        m.update(test_year=int(test_year), test_rows=int(len(te)), trees=int(n_trees))
+        folds.append(m)
+        print(f"      train ..{test_year - 1} -> test {test_year} ({len(te):,} rows, {n_trees} trees, "
+              f"{time.time() - t0:.0f}s): MAE S${m['mae']:,.0f}  MAPE {m['mape']:.2%}  R2 {m['r2']:.4f}")
+        last = (te, preds, n_trees)
 
-    cv_mape_mean = sum(cv_scores["mape"]) / len(cv_scores["mape"])
-    cv_r2_mean   = sum(cv_scores["r2"])   / len(cv_scores["r2"])
-    print(f"      CV mean -> R2 {cv_r2_mean*100:.2f}%  MAPE {cv_mape_mean:.1%}")
+    # Price bands from the most recent held-out year: ratios actual / predicted
+    te, preds, n_trees = last
+    ratio = te[TARGET_COL].to_numpy() / preds
+    quantiles = {name: float(np.quantile(ratio, q)) for name, q in
+                 [("p2_5", 0.025), ("p16", 0.16), ("p84", 0.84), ("p97_5", 0.975)]}
 
-    # ── Final model ───────────────────────────────────────────────────────────
-    print(f"      Training final model on {years[0]}--{years[-2]} ...")
-    pipe = make_pipe()
-    pipe.fit(X_tr, y_tr_log)
+    print(f"      Training final model on all data ({years[0]}–{years[-1]}, {n_trees} trees) ...")
+    final, _ = _fit(df, categories, n_trees)
 
-    raw_preds = np.exp(pipe.predict(X_te))
-    mae  = mean_absolute_error(y_te, raw_preds)
-    rmse = np.sqrt(mean_squared_error(y_te, raw_preds))
-    r2   = r2_score(y_te, raw_preds)
-    mape = mean_absolute_percentage_error(y_te, raw_preds)
-    print(f"      Test ({cutoff_year}) -> "
-          f"MAE S${mae:,.0f}  RMSE S${rmse:,.0f}  MAPE {mape:.1%}  R2 {r2*100:.2f}%")
+    return {"booster": final, "categories": categories, "folds": folds,
+            "holdout": folds[-1], "error_ratio_quantiles": quantiles}
 
-    results = {"LightGBM": {
-        "pipeline":   pipe,
-        "mae":        mae,
-        "rmse":       rmse,
-        "mape":       mape,
-        "r2":         r2,
-        "preds":      raw_preds,
-        "cv_scores":  cv_scores,
-        "log_target": True,
+
+def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_dir: str = "outputs"):
+    os.makedirs(data_dir, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
+    booster = results["booster"]
+    save_booster(booster, os.path.join(data_dir, MODEL_FILE))
+
+    h = results["holdout"]
+    lookup = build_market_lookup(df)
+    meta = {
+        "target": "log(resale_price / (market_psm_3m * floor_area_sqm))",
+        "feature_cols": FEATURE_COLS,
+        "categories": results["categories"],
+        "trained_through": df["month"].max().strftime("%Y-%m"),
+        "base_year": int(df["year"].max()),
+        "annual_growth": DEFAULT_ANNUAL_GROWTH,
+        "holdout": h,
+        "folds": results["folds"],
+        "error_ratio_quantiles": results["error_ratio_quantiles"],
+        "market_lookup": lookup,
+    }
+    with open(os.path.join(data_dir, META_FILE), "w") as f:
+        json.dump(meta, f, indent=1)
+
+    report = {"LightGBM_relative_to_market": {
+        "holdout_year": h["test_year"], "mae_sgd": round(h["mae"], 2), "rmse_sgd": round(h["rmse"], 2),
+        "mape": round(h["mape"], 4), "r2": round(h["r2"], 4),
+        "folds": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in f.items()} for f in results["folds"]],
     }}
-    return results, X_te, y_te
-
-
-def save_artefacts(results: dict, X_te, y_te, df: pd.DataFrame):
-
-    res = results["LightGBM"]
-    res["base_year"] = int(df["year"].max())  # needed by predict_single to pin year correctly
-    path = "data/hdb_model_pipeline.pkl"
-    with open(path, "wb") as f:
-        pickle.dump(res, f)
-
-    report = {"LightGBM": {"mae_sgd": round(res["mae"], 2),
-                            "rmse_sgd": round(res["rmse"], 2), "mape": round(res["mape"], 4),
-                            "r2": round(res["r2"], 4)}}
-    with open("outputs/evaluation_report.json", "w") as f:
+    with open(os.path.join(out_dir, "evaluation_report.json"), "w") as f:
         json.dump(report, f, indent=2)
 
-    pipe = res["pipeline"]
-    model_step = pipe.named_steps["m"]
-    if hasattr(model_step, "feature_importances_"):
-        imp_df = pd.DataFrame({
-            "feature": FEATURE_COLS,
-            "importance": model_step.feature_importances_,
-        }).sort_values("importance", ascending=False)
-        imp_df.to_csv("outputs/feature_importance.csv", index=False)
+    gain = booster.feature_importance("gain")
+    (pd.DataFrame({"feature": booster.feature_name(), "gain_share": gain / gain.sum()})
+       .sort_values("gain_share", ascending=False)
+       .to_csv(os.path.join(out_dir, "feature_importance.csv"), index=False))
 
-    print(f"      LightGBM  R²={res['r2']:.4f}  MAE=S${res['mae']:,.0f}")
-    _try_shap(results, X_te, df)
-    return "LightGBM", pipe
+    # SHAP-style contributions straight from LightGBM (no shap package needed)
+    sample = df[df["year"] == df["year"].max()].sample(min(2000, len(df)), random_state=42)
+    contrib = booster.predict(to_model_frame(sample, results["categories"]), pred_contrib=True)[:, :-1]
+    (pd.DataFrame({"feature": booster.feature_name(), "mean_abs_shap_log": np.abs(contrib).mean(axis=0)})
+       .sort_values("mean_abs_shap_log", ascending=False)
+       .to_csv(os.path.join(out_dir, "shap_importance.csv"), index=False))
 
- 
-def _try_shap(results: dict, X_te, df):
-    try:
-        pipe = results["LightGBM"]["pipeline"]
-        print("    Computing SHAP values …")
-        sample = X_te.sample(min(500, len(X_te)), random_state=42)
-        # pre now returns a DataFrame (set_output="pandas"), so feature names
-        # are preserved and match what LightGBM was trained on.
-        X_transformed = pipe.named_steps["pre"].transform(sample)
-        explainer = shap.TreeExplainer(pipe.named_steps["m"])
-        shap_vals = explainer.shap_values(X_transformed)
-        mean_abs  = np.abs(shap_vals).mean(axis=0)
-        # Use the actual transformed column names, not the raw FEATURE_COLS list
-        feat_names = list(X_transformed.columns)
-        shap_df = (pd.DataFrame({"feature": feat_names, "mean_abs_shap": mean_abs})
-                     .sort_values("mean_abs_shap", ascending=False))
-        shap_df.to_csv("outputs/shap_importance.csv", index=False)
-        print(f"      SHAP saved → outputs/shap_importance.csv")
-    except ImportError:
-        print("    shap not installed (pip install shap) — skipping SHAP analysis")
-    except Exception as e:
-        print(f"    SHAP failed: {e}")
+    print(f"      Saved {data_dir}/{MODEL_FILE}, {data_dir}/{META_FILE}, {out_dir}/evaluation_report.json")
+    print(f"      Holdout {h['test_year']}: MAE S${h['mae']:,.0f}  MAPE {h['mape']:.2%}  R2 {h['r2']:.4f}")
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 7.  FUTURE PRICE FORECAST
 # ══════════════════════════════════════════════════════════════════════════════
 
-def save_psm_lookup(df: pd.DataFrame):
-    """
-    Save a (town, flat_type) -> recent median S$/sqm lookup table as a standalone
-    artifact. The API loads this at startup so it can auto-fill hist_price_psm
-    for incoming requests without needing to re-fetch or reprocess data.gov.sg data.
-    """
-    print("    Saving hist_price_psm lookup table …")
+def forecast_future(df: pd.DataFrame, data_dir: str = "data", out_dir: str = "outputs",
+                    years=(2026, 2027, 2028)):
+    """Typical flat per town x flat_type, priced in June of each forecast year."""
+    model = PriceModel(data_dir)
     recent = df[df["year"] >= df["year"].max() - 1]
-    psm_lookup = (recent.assign(price_psm=recent["resale_price"] / recent["floor_area_sqm"])
-                  .groupby(["town", "flat_type"])["price_psm"]
-                  .median()
-                  .reset_index()
-                  .rename(columns={"price_psm": "hist_price_psm"}))
- 
-    global_median = psm_lookup["hist_price_psm"].median()
-    psm_lookup.to_json("data/psm_lookup.json", orient="records")
- 
-    # Also save the global fallback median for towns/types not seen recently
-    with open("data/psm_lookup_meta.json", "w") as f:
-        json.dump({"global_median_psm": float(global_median),
-                  "as_of_year": int(df["year"].max())}, f, indent=2)
- 
-    print(f"      Saved → data/psm_lookup.json ({len(psm_lookup)} town×type combos)")
-    return psm_lookup
+    geo_cols = [c for c in NUM_COLS if c not in ("remaining_lease_yrs", "is_mature", "tf_rel", "month_num")]
+    agg = {c: (c, "median") for c in geo_cols}
+    agg["flat_model"] = ("flat_model", lambda x: x.mode()[0])
+    combos = recent.groupby(["town", "flat_type"]).agg(**agg).reset_index()
+    combos["lease_commence_date"] = combos["lease_commence_date"].round()
 
-
-def forecast_future(results: dict, df: pd.DataFrame):
-    pipe = results["LightGBM"]["pipeline"]
-    def predict_fn(X):
-        return np.exp(pipe.predict(X))
- 
-    recent = df[df["year"] >= df["year"].max() - 1]
-    combos = (recent.groupby(["town","flat_type"])
-              .agg(floor_area_sqm=("floor_area_sqm","median"),
-                   hist_price_psm=("hist_price_psm","median"),
-                   storey_mid=("storey_mid","median"),
-                   remaining_lease_yrs=("remaining_lease_yrs","median"),
-                   lease_commence_date=("lease_commence_date","median"),
-                   flat_age=("flat_age","median"),
-                   is_mature=("is_mature","first"),
-                   flat_model=("flat_model", lambda x: x.mode()[0]),
-                   dist_to_closest_mrt_km= ("dist_to_closest_mrt_km","median"),
-                   dist_to_closest_shopping_mall_km= ("dist_to_closest_shopping_mall_km", "median"),
-                   dist_to_closest_primary_school_km= ("dist_to_closest_primary_school_km", "median"),
-                   min_distance_to_regional_hub_km= ("min_distance_to_regional_hub_km","median"),
-                   dist_cbd_km= ("dist_cbd_km","median"),
-                   primary_schools_within_1km= ("primary_schools_within_1km","median"),
-                   primary_schools_within_2km= ("primary_schools_within_2km","median"),
-                   mrt_within_500m= ("mrt_within_500m","median"),
-                   mrt_within_1km= ("mrt_within_1km","median"),
-                   malls_within_500m= ("malls_within_500m","median"),
-                   malls_within_1km=("malls_within_1km","median"))
-              .reset_index())
- 
-    # hist_price_psm: use the median price/sqm from recent transactions as the
-    # lagged market signal for future predictions
-    psm_lookup = (recent.assign(price_psm=recent["resale_price"] / recent["floor_area_sqm"])
-                  .groupby(["town","flat_type"])["price_psm"]
-                  .median().rename("hist_price_psm"))
-    combos = combos.drop(columns=["hist_price_psm"], errors="ignore")
-    combos = combos.join(psm_lookup, on=["town","flat_type"])
-    combos["hist_price_psm"] = combos["hist_price_psm"].fillna(combos["hist_price_psm"].median())
     rows = []
-    
-    base_year = df["year"].max()
-    ANNUAL_GROWTH = 0.03
-
-    print(f"      Forecasting from base year {base_year} at {ANNUAL_GROWTH:.0%} p.a. growth")
-
-    for fy in [2026, 2027, 2028]:
+    for fy in years:
         tmp = combos.copy()
-        # Pin year to the last training year — tree models cannot extrapolate
-        # beyond their training range. Growth is applied as a post-prediction scalar.
-        tmp["year"]      = base_year
-        tmp["month_num"] = 6
-        delta = fy - base_year
- 
-        # Do NOT age the flats — we are forecasting the market (the typical
-        # flat being sold in year fy), not a single flat aging year by year.
-        # flat_age, remaining_lease_yrs, years_to_expiry stay at their
-        # current median values from combos.
- 
-        # Recompute interaction features from base columns (unchanged lease values)
-        tmp["area_x_storey"]     = tmp["floor_area_sqm"] * tmp["storey_mid"]
-        tmp["lease_decay"]       = np.where(tmp["remaining_lease_yrs"] < 30, 0.0,
-                                   np.where(tmp["remaining_lease_yrs"] < 60,
-                                            (tmp["remaining_lease_yrs"] - 30) / 30.0, 1.0))
-        tmp["cbd_mrt_composite"] = tmp["dist_cbd_km"] * tmp["dist_to_closest_mrt_km"]
-        tmp["geo_value"]         = (1 / (tmp["dist_cbd_km"] + 0.5) +
-                                    1 / (tmp["dist_to_closest_mrt_km"]  + 0.1))
- 
-        # Pin hist_price_psm to the base value for raw prediction.
-        # The model learned a slightly negative relationship with hist_price_psm
-        # in some segments (confounding: expensive towns have older/smaller flats).
-        # Growing hist_price_psm while predicting therefore pulls raw_preds DOWN.
-        # Solution: freeze it at the base-year value, apply all future appreciation
-        # purely through the post-prediction growth scalar.
-        tmp["hist_price_psm"] = combos["hist_price_psm"].values
-
-        # Apply growth scalar post-prediction (correct approach for tree models)
-        raw_preds = predict_fn(tmp[FEATURE_COLS])
-        scaled    = raw_preds * ((1 + ANNUAL_GROWTH) ** delta)
-        tmp["predicted_price"] = np.round(scaled, -3)
-        tmp["forecast_year"]   = fy
-
-        print(f"      {fy}: median S${np.median(scaled):,.0f}  (×{(1+ANNUAL_GROWTH)**delta:.3f})")
+        tmp["year"], tmp["month_num"] = fy, 6
+        tmp["predicted_price"] = np.round(model.predict(tmp), -3)
+        tmp["forecast_year"] = fy
+        print(f"      {fy}: median S${tmp['predicted_price'].median():,.0f}")
         rows.append(tmp)
- 
     forecast_df = pd.concat(rows, ignore_index=True)
-    forecast_df.to_csv("outputs/future_price_forecast.csv", index=False)
-    print(f"      Saved → outputs/future_price_forecast.csv")
+    forecast_df.to_csv(os.path.join(out_dir, "future_price_forecast.csv"), index=False)
+    print(f"      Saved → {out_dir}/future_price_forecast.csv")
     return forecast_df
- 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# 8.  SINGLE-FLAT PREDICTOR
-# ══════════════════════════════════════════════════════════════════════════════
- 
-def predict_single(results: dict,
-                   town: str, flat_type: str, floor_area_sqm: float,
-                   storey_range: str, lease_commence_date: int,
-                   lat: Optional[float] = None, lng: Optional[float] = None,
-                   year: int = 2026, month_num: int = 6,
-                   hist_price_psm: Optional[float] = None) -> dict:
-    """
-    Predict resale price for one flat.
-    - year/month_num: target transaction date.
-    - lat/lng: provide for accurate geo distances; falls back to town centroid coords.
-    - hist_price_psm: recent S$/sqm for this town+flat_type — loaded from psm_lookup
-                      by the API automatically; pass manually if calling directly.
-    """
-    # ── Constants ─────────────────────────────────────────────────────────────
-    # Last year seen in training data — tree models cannot extrapolate beyond this.
-    BASE_YEAR     = results["LightGBM"].get("base_year", 2026)
-    ANNUAL_GROWTH = 0.03   # 3% p.a. market appreciation (adjust if needed)
-
-    # Monthly seasonality: empirically calibrated from HDB RPI quarterly data.
-    # Q1 (Jan–Mar) slightly stronger; Aug–Sep slightly softer.
-    MONTHLY_SEASONAL = {
-        1: 0.997, 2: 1.002, 3: 1.006,
-        4: 1.005, 5: 1.002, 6: 1.000,
-        7: 0.999, 8: 0.997, 9: 0.999,
-        10: 1.003, 11: 1.004, 12: 0.996,
-    }
-
-    # ── Derived flat features ─────────────────────────────────────────────────
-    storey_mid = sum(map(int, str(storey_range).split(' TO '))) / 2
-    flat_age   = year - lease_commence_date
-
-    # ── Geo distances — use town centroid if lat/lng not provided ────────────
-    TOWN_CENTROIDS = {
-        "ANG MO KIO": (1.3691, 103.8454), "BEDOK": (1.3241, 103.9301),
-        "BISHAN": (1.3509, 103.8485), "BUKIT BATOK": (1.3491, 103.7496),
-        "BUKIT MERAH": (1.2898, 103.8198), "BUKIT PANJANG": (1.3775, 103.7719),
-        "BUKIT TIMAH": (1.3294, 103.8021), "CENTRAL AREA": (1.2880, 103.8480),
-        "CHOA CHU KANG": (1.3852, 103.7449), "CLEMENTI": (1.3150, 103.7650),
-        "GEYLANG": (1.3201, 103.8859), "HOUGANG": (1.3711, 103.8930),
-        "JURONG EAST": (1.3329, 103.7422), "JURONG WEST": (1.3404, 103.7090),
-        "KALLANG/WHAMPOA": (1.3100, 103.8640), "MARINE PARADE": (1.3014, 103.9054),
-        "PASIR RIS": (1.3724, 103.9493), "PUNGGOL": (1.4051, 103.9022),
-        "QUEENSTOWN": (1.2943, 103.8062), "SEMBAWANG": (1.4490, 103.8202),
-        "SENGKANG": (1.3917, 103.8951), "SERANGOON": (1.3499, 103.8732),
-        "TAMPINES": (1.3527, 103.9452), "TOA PAYOH": (1.3327, 103.8473),
-        "WOODLANDS": (1.4369, 103.7864), "YISHUN": (1.4294, 103.8351),
-    }
-    if lat is None or lng is None:
-        lat, lng = TOWN_CENTROIDS.get(town.upper(), (1.3521, 103.8198))
-
-    # Approximate geo distances from town centroid when exact coords unavailable.
-    # These are median values from actual training data per town — much better than 1.38.
-    TOWN_GEO_MEDIANS = {
-        "ANG MO KIO":      dict(mrt=0.38, mall=0.72, school=0.45, cbd=10.2, hub=3.1, sch1=2, sch2=5, mrt500=0, mrt1k=2, mall500=0, mall1k=1),
-        "BEDOK":           dict(mrt=0.51, mall=0.68, school=0.52, cbd=11.8, hub=4.2, sch1=1, sch2=4, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "BISHAN":          dict(mrt=0.42, mall=0.55, school=0.48, cbd=8.3,  hub=2.8, sch1=2, sch2=5, mrt500=0, mrt1k=2, mall500=0, mall1k=1),
-        "BUKIT BATOK":     dict(mrt=0.58, mall=0.81, school=0.55, cbd=13.1, hub=2.1, sch1=1, sch2=3, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "BUKIT MERAH":     dict(mrt=0.48, mall=0.52, school=0.51, cbd=3.8,  hub=2.5, sch1=2, sch2=4, mrt500=0, mrt1k=2, mall500=0, mall1k=2),
-        "BUKIT PANJANG":   dict(mrt=0.62, mall=0.85, school=0.58, cbd=15.2, hub=3.5, sch1=1, sch2=3, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "BUKIT TIMAH":     dict(mrt=0.55, mall=0.65, school=0.49, cbd=8.9,  hub=3.0, sch1=2, sch2=5, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "CENTRAL AREA":    dict(mrt=0.21, mall=0.32, school=0.62, cbd=1.2,  hub=1.8, sch1=1, sch2=3, mrt500=2, mrt1k=5, mall500=2, mall1k=4),
-        "CHOA CHU KANG":   dict(mrt=0.55, mall=0.61, school=0.54, cbd=17.1, hub=2.2, sch1=1, sch2=3, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "CLEMENTI":        dict(mrt=0.44, mall=0.58, school=0.50, cbd=9.8,  hub=2.8, sch1=2, sch2=4, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "GEYLANG":         dict(mrt=0.38, mall=0.48, school=0.55, cbd=4.5,  hub=2.9, sch1=1, sch2=4, mrt500=0, mrt1k=2, mall500=0, mall1k=2),
-        "HOUGANG":         dict(mrt=0.61, mall=0.75, school=0.56, cbd=12.5, hub=4.1, sch1=1, sch2=3, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "JURONG EAST":     dict(mrt=0.35, mall=0.42, school=0.55, cbd=14.2, hub=0.8, sch1=1, sch2=3, mrt500=1, mrt1k=3, mall500=1, mall1k=2),
-        "JURONG WEST":     dict(mrt=0.72, mall=0.88, school=0.58, cbd=16.8, hub=2.1, sch1=1, sch2=3, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "KALLANG/WHAMPOA": dict(mrt=0.41, mall=0.55, school=0.50, cbd=4.2,  hub=2.7, sch1=2, sch2=4, mrt500=0, mrt1k=2, mall500=0, mall1k=2),
-        "MARINE PARADE":   dict(mrt=0.68, mall=0.72, school=0.52, cbd=6.1,  hub=3.5, sch1=2, sch2=5, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "PASIR RIS":       dict(mrt=0.65, mall=0.71, school=0.55, cbd=18.5, hub=5.2, sch1=1, sch2=3, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "PUNGGOL":         dict(mrt=0.58, mall=0.82, school=0.60, cbd=19.2, hub=4.8, sch1=1, sch2=2, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "QUEENSTOWN":      dict(mrt=0.35, mall=0.48, school=0.48, cbd=4.1,  hub=2.2, sch1=2, sch2=5, mrt500=1, mrt1k=2, mall500=0, mall1k=2),
-        "SEMBAWANG":       dict(mrt=0.55, mall=0.80, school=0.58, cbd=21.5, hub=5.1, sch1=1, sch2=2, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "SENGKANG":        dict(mrt=0.52, mall=0.70, school=0.55, cbd=16.8, hub=4.5, sch1=1, sch2=3, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "SERANGOON":       dict(mrt=0.45, mall=0.58, school=0.50, cbd=10.1, hub=3.2, sch1=2, sch2=4, mrt500=0, mrt1k=2, mall500=0, mall1k=1),
-        "TAMPINES":        dict(mrt=0.48, mall=0.55, school=0.52, cbd=17.2, hub=2.1, sch1=2, sch2=4, mrt500=0, mrt1k=2, mall500=0, mall1k=2),
-        "TOA PAYOH":       dict(mrt=0.38, mall=0.50, school=0.48, cbd=6.5,  hub=2.5, sch1=2, sch2=5, mrt500=0, mrt1k=2, mall500=0, mall1k=2),
-        "WOODLANDS":       dict(mrt=0.48, mall=0.72, school=0.55, cbd=22.1, hub=2.8, sch1=1, sch2=3, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-        "YISHUN":          dict(mrt=0.52, mall=0.68, school=0.55, cbd=19.5, hub=4.2, sch1=1, sch2=3, mrt500=0, mrt1k=1, mall500=0, mall1k=1),
-    }
-    geo = TOWN_GEO_MEDIANS.get(town.upper(), dict(
-        mrt=0.55, mall=0.70, school=0.55, cbd=10.0, hub=3.0,
-        sch1=1, sch2=3, mrt500=0, mrt1k=1, mall500=0, mall1k=1
-    ))
-
-    # ── Build feature row ─────────────────────────────────────────────────────
-    X = pd.DataFrame([{
-        # Pin to BASE_YEAR — model cannot extrapolate; growth applied as scalar below
-        "year":                              BASE_YEAR,
-        "month_num":                         month_num,
-        "floor_area_sqm":                    floor_area_sqm,
-        "storey_mid":                        storey_mid,
-        "flat_age":                          flat_age,
-        "remaining_lease_yrs":               max(0, 99 - flat_age),
-        "lease_commence_date":               lease_commence_date,
-        "is_mature":                         int(town.upper() in MATURE_ESTATES),
-        "town":                              town,
-        "flat_type":                         flat_type,
-        "flat_model":                        "Model A",
-        "dist_to_closest_mrt_km":            geo["mrt"],
-        "dist_to_closest_shopping_mall_km":  geo["mall"],
-        "dist_to_closest_primary_school_km": geo["school"],
-        "dist_cbd_km":                       geo["cbd"],
-        "min_distance_to_regional_hub_km":   geo["hub"],
-        "primary_schools_within_1km":        geo["sch1"],
-        "primary_schools_within_2km":        geo["sch2"],
-        "mrt_within_500m":                   geo["mrt500"],
-        "mrt_within_1km":                    geo["mrt1k"],
-        "malls_within_500m":                 geo["mall500"],
-        "malls_within_1km":                  geo["mall1k"],
-        "hist_price_psm":                    hist_price_psm if hist_price_psm is not None else 5500.0,
-    }])
-
-    # ── Raw prediction at base year ───────────────────────────────────────────
-    pipe      = results["LightGBM"]["pipeline"]
-    raw_price = float(np.exp(pipe.predict(X)[0]))
-
-    # ── Apply time-based scaling ──────────────────────────────────────────────
-    # 1. Annual growth: compound from BASE_YEAR to requested year
-    years_ahead    = max(0, year - BASE_YEAR)
-    annual_factor  = (1 + ANNUAL_GROWTH) ** years_ahead
-    # 2. Monthly seasonality: small adjustment within the year
-    monthly_factor = MONTHLY_SEASONAL.get(month_num, 1.0)
-    final_price    = raw_price * annual_factor * monthly_factor
-
-    return {
-        "estimated_price":  round(final_price, -3),
-        "raw_base_price":   round(raw_price, -3),
-        "annual_factor":    round(annual_factor, 4),
-        "monthly_factor":   round(monthly_factor, 4),
-        "year":             year,
-        "month_num":        month_num,
-    }
 
 
 def run_pipeline(): #Code for dagster
@@ -1434,31 +1128,37 @@ def run_pipeline(): #Code for dagster
     return df
 
 
-# Dagster implementation - Backward compatibility wrapper
-if __name__ == "__main__":
-    df_raw = run_pipeline()
+def main():
+    parser = argparse.ArgumentParser(description="Train the HDB resale price model.")
+    parser.add_argument("--from-parquet", metavar="PATH",
+                        help="Train from an already-enriched dataset (e.g. notebooks/data/hdb_resale_price.parquet) "
+                             "instead of downloading from data.gov.sg and OneMap.")
+    parser.add_argument("--save-parquet", metavar="PATH", help="After downloading, save the enriched dataset here.")
+    args = parser.parse_args()
+
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    data_dir, out_dir = os.path.join(script_dir, "data"), os.path.join(script_dir, "outputs")
+
+    if args.from_parquet:
+        df_raw = pd.read_parquet(args.from_parquet)
+        print(f"Loaded {len(df_raw):,} enriched rows from {args.from_parquet}")
+    else:
+        df_raw = run_pipeline()
+        if args.save_parquet:
+            df_raw.to_parquet(args.save_parquet, index=False)
 
     df = engineer_features(df_raw)
-    # Train
-    results, X_te, y_te = train_models(df)
+    results = train_models(df)
+    save_artefacts(results, df, data_dir, out_dir)
+    forecast_future(df, data_dir, out_dir)
 
-    # Save
-    best_name, best_pipe = save_artefacts(results, X_te, y_te, df)
-
-    # Forecast
-    forecast_df = forecast_future(results, df)
-
-    save_psm_lookup(df)
-
-    # Sample prediction
-    pred = predict_single(
-        results,
-        town="QUEENSTOWN", flat_type="4 ROOM",
-        floor_area_sqm=90, storey_range="10 TO 12",
-        lease_commence_date=1990,
-        lat=1.2943, lng=1.8062,   # swap 1.8062 → 103.8062 if testing
-        year=2027,
-    )
-    print(f"      → Estimated price  : S${pred['estimated_price']:,.0f}")
-    print(f"      → Year  : {pred['year']}")
+    # Sample prediction through the same code path the API uses
+    model = PriceModel(data_dir)
+    sample = df[(df["town"] == "QUEENSTOWN") & (df["flat_type"] == "4 ROOM")].iloc[[-1]].copy()
+    sample["year"], sample["month_num"] = 2027, 6
+    print(f"      → Sample QUEENSTOWN 4 ROOM, 2027-06: S${model.predict(sample)[0]:,.0f}")
     print("\n✓ Pipeline completed.")
+
+
+if __name__ == "__main__":
+    main()

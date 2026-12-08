@@ -1,6 +1,5 @@
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-import pickle
 import httpx
 import os
 from dotenv import load_dotenv
@@ -11,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pydantic import BaseModel
 import pandas as pd
 import numpy as np
-from sklearn.metrics import r2_score
+from model_core import PriceModel
 from typing import Optional
 # Resolve paths relative to this file so the app works regardless of the CWD
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -40,40 +39,14 @@ app.add_middleware(
 )
 
 # --- 1. LOAD ML MODEL ---
-# Updated to match the structure in pipeline.py: 
-# results = {"LightGBM": {"pipeline": pipe, "mae": mae, ...}}
-with open(os.path.join(DATA_DIR, 'hdb_model_pipeline.pkl'), 'rb') as f:
-    artifacts = pickle.load(f)
-
-# Change these lines to access the dictionary keys directly
-model = artifacts['pipeline']
-model_r2 = artifacts['r2']
-mae = artifacts['mae']
-mape = artifacts['mape']
-rmse = artifacts['rmse']
-BASE_YEAR = artifacts.get('base_year', 2026)  # last year in training data
-
-# Monthly growth: compound 3% annual growth into monthly steps (~0.247% per month).
-# This means selecting any future month always shows a higher price than the previous
-# month, which matches user expectations when browsing future valuations.
-ANNUAL_GROWTH = 0.03  # 3% p.a. — adjust if needed
-MONTHLY_GROWTH_RATE = (1 + ANNUAL_GROWTH) ** (1/12) - 1  # ~0.00247 per month
-
-# --- 2. LOAD LOOKUP DATA EXPLICITLY ---
-# This ignores the pickle file for lookups and goes straight to the JSONs
-PSM_DATA = {}
-GLOBAL_MEDIAN = 5500.0
-
-if os.path.exists(os.path.join(DATA_DIR, 'psm_lookup.json')):
-    with open(os.path.join(DATA_DIR, 'psm_lookup.json'), 'r') as f:
-        raw_list = json.load(f)
-        # Convert list of dicts to a lookup dictionary: {(town, flat_type): psm}
-        PSM_DATA = {(item['town'], item['flat_type']): item['hist_price_psm'] for item in raw_list}
-
-if os.path.exists(os.path.join(DATA_DIR, 'psm_lookup_meta.json')):
-    with open(os.path.join(DATA_DIR, 'psm_lookup_meta.json'), 'r') as f:
-        meta = json.load(f)
-        GLOBAL_MEDIAN = meta.get("global_median_psm", 5500.0)
+# Written by pipeline.py: data/model.txt.gz (LightGBM) + data/model_meta.json (metrics,
+# categories, recent market S$/sqm lookup). See model_core.py for how prices are built.
+price_model = PriceModel(DATA_DIR)
+_holdout = price_model.meta["holdout"]
+model_r2 = _holdout["r2"]
+mae = _holdout["mae"]
+mape = _holdout["mape"]
+rmse = _holdout["rmse"]
 
 async def get_current_onemap_token():
     """
@@ -185,126 +158,80 @@ async def get_config():
         data = json.load(f)
     return data
 
-def _resolve_hist_price_psm(town: str, flat_type: str, provided: Optional[float]) -> float:
-    if provided is not None:
-        return provided
-    
-    # Use the loaded PSM_DATA dictionary, NOT the model object
-    return PSM_DATA.get((town, flat_type), GLOBAL_MEDIAN)
-
 @app.get("/api/market-price-psm")
 @app.get("/market-price-psm")
 def market_price_psm(town: str, flat_type: str):
+    """Median S$/sqm over the last 3 months of data for this town and flat type."""
     town = town.upper().strip()
     flat_type = flat_type.upper().strip()
-    
-    resolved = _resolve_hist_price_psm(town, flat_type, None)
-    
-    # Check if the specific key exists in our loaded data
-    is_specific = (town, flat_type) in PSM_DATA
-    
+    level = price_model.town_type_level(town, flat_type)
+    lookup = price_model.meta["market_lookup"]
     return {
         "town": town,
         "flat_type": flat_type,
-        "hist_price_psm": resolved,
-        "source": "town_flat_type_median" if is_specific else "singapore_wide_fallback",
+        "hist_price_psm": level if level is not None else price_model.market_psm,
+        "source": "town_flat_type_median" if level is not None else "singapore_wide_fallback",
+        "as_of": lookup["serve_month"],
     }
 
-# Define the schema for incoming data
+# Fields the frontend sends. Lease, maturity and the market level are derived on the
+# server (model_core.PriceModel.build_features), so the client-side copies are optional
+# and ignored.
 class ValuationRequest(BaseModel):
     year: int
     month_num: int
     floor_area_sqm: float
-    storey_midpoint: float  # Added this
-    remaining_lease: int    # Matches index.html
+    storey_midpoint: float
     lease_commence_date: int
-    flat_age: int
-    is_mature: int = 0      # Ensure this is provided or set a default
     town: str
     flat_type: str
-    flat_models: str        # Matches index.html
+    flat_models: str
     dist_to_closest_mrt_km: float
     dist_to_closest_shopping_mall_km: float
     dist_to_closest_primary_school_km: float
     min_distance_to_regional_hub_km: float
-    dist_cbd_km: float      # Ensure this is in your index.html payload
+    dist_cbd_km: float
     sch_within_1km: int
     sch_within_2km: int
     mrt_within_500m: int
     mrt_within_1km: int
     malls_within_500m: int
     mall_count: int
-    hist_price_psm: float 
-    
+    remaining_lease: Optional[float] = None
+    flat_age: Optional[int] = None
+    is_mature: Optional[int] = None
+    hist_price_psm: Optional[float] = None
+
 
 # --- 2. PREDICT ENDPOINT ---
 @app.post("/api/predict")
 async def predict_valuation(data: ValuationRequest):
     try:
-        data_dict = data.model_dump()
-
-        # ── Year pinning ──────────────────────────────────────────────────────
-        # LightGBM cannot extrapolate beyond its training range.
-        # We pin year to BASE_YEAR for the raw prediction, then apply
-        # a growth scalar + monthly seasonality as post-prediction adjustments.
-        requested_year  = data_dict["year"]
-        requested_month = data_dict["month_num"]
-        data_dict["year"] = BASE_YEAR   # pin before sending to model
-
-        df = pd.DataFrame([data_dict])
-        df = df.rename(columns={
+        df = pd.DataFrame([data.model_dump()]).rename(columns={
             "storey_midpoint": "storey_mid",
-            "remaining_lease": "remaining_lease_yrs",
             "flat_models":     "flat_model",
             "sch_within_1km":  "primary_schools_within_1km",
             "sch_within_2km":  "primary_schools_within_2km",
             "mall_count":      "malls_within_1km",
         })
 
-        # Derive lag features from hist_price_psm (best available proxy at prediction time)
-        psm = df["hist_price_psm"].iloc[0]
-        df["lag_1_psm"]  = psm
-        df["lag_3_psm"]  = psm
-        df["lag_12_psm"] = psm
-        df["mom_1_psm"]  = 0.0  # no momentum signal available at single-prediction time
+        # Price = (flat's premium vs market, from the model) x recent market S$/sqm
+        #         x floor area x growth from the end of the data to the requested month
+        final_price = float(price_model.predict(df)[0])
+        time_factor = price_model.growth_factor(data.year, data.month_num)
+        bands = price_model.price_range(final_price)
 
-        # Model predicts log(price) — must exp() back to raw price
-        log_pred  = model.predict(df)[0]
-        raw_price = float(np.exp(log_pred))
-
-        # ── Apply time-based scaling ──────────────────────────────────────────
-        # Compute total months elapsed from BASE_YEAR Jan as the reference point.
-        # Every additional month adds ~0.247% so price always increases forward in time.
-        BASE_MONTH    = 1   # January of BASE_YEAR is our reference (factor = 1.0)
-        months_elapsed = (requested_year - BASE_YEAR) * 12 + (requested_month - BASE_MONTH)
-        months_elapsed = max(0, months_elapsed)
-        time_factor   = (1 + MONTHLY_GROWTH_RATE) ** months_elapsed
-        final_price   = raw_price * time_factor
-
-        # ── Price range using MAPE as uncertainty band ────────────────────────
-        # MAPE = typical % error → true price lies within ±MAPE of prediction.
-        # 68% band: ±1×MAPE  (like ±1 std dev — most likely range)
-        # 95% band: ±2×MAPE  (wider safety net)
-        price_low_68  = round(final_price * (1 - mape), 0)
-        price_high_68 = round(final_price * (1 + mape), 0)
-        price_low_95  = round(final_price * (1 - 2 * mape), 0)
-        price_high_95 = round(final_price * (1 + 2 * mape), 0)
-
-        print(f"  predict: year={requested_year} month={requested_month} "
-              f"months_elapsed={months_elapsed} factor={time_factor:.4f} "
-              f"raw=S${raw_price:,.0f} → S${final_price:,.0f} "
-              f"[S${price_low_68:,.0f}–S${price_high_68:,.0f}]")
+        print(f"  predict: {data.town} {data.flat_type} {data.year}-{data.month_num:02d} "
+              f"factor={time_factor:.4f} → S${final_price:,.0f} "
+              f"[S${bands['price_low_68']:,.0f}–S${bands['price_high_68']:,.0f}]")
 
         return {
             "predicted_price":  round(final_price, 0),
-            "price_low_68":     price_low_68,
-            "price_high_68":    price_high_68,
-            "price_low_95":     price_low_95,
-            "price_high_95":    price_high_95,
+            **bands,
             "mape_pct":         round(mape * 100, 2),
-            "raw_base_price":   round(raw_price, 0),
+            "raw_base_price":   round(final_price / time_factor, 0),
             "time_factor":      round(time_factor, 4),
-            "months_elapsed":   months_elapsed,
+            "market_as_of":     price_model.meta["market_lookup"]["serve_month"],
             "model_r2":         f"{model_r2 * 100:.2f}%",
             "mae":              f"S${mae:,.0f}",
             "mape":             f"{mape:.1%}",

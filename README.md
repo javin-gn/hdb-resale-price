@@ -21,16 +21,37 @@ The baseline transactional data is sourced from [Data.gov.sg](https://data.gov.s
 To significantly improve model accuracy, raw data was augmented with auxiliary location-based data (via **OneMap API**):
 * **Lease Decay:** Calculated remaining lease years based on the transaction date and lease commencement year.
 * **Storey Elevation:** Converted the `storey_range` string (e.g., "04 TO 06") into a numerical median value (`5`).
-* **Proximity to MRT:** Walking distance (in meters) to the nearest MRT/LRT station.
+* **Proximity to MRT:** Straight-line distance to the nearest MRT station, and stations within 500 m / 1 km.
 * **Proximity to CBD:** Distance to Raffles Place.
-* **Amenities:** Distances to the nearest shopping mall, primary school, and hawker center.
+* **Amenities:** Distance to the nearest shopping mall, primary school and regional hub, plus counts within 500 m–2 km.
+* **Market level:** Median S$/sqm over the previous 3 months, for the whole market and for the flat's town and flat type.
+
+### Model
+LightGBM predicts a flat's price *relative to the market*:
+`log(price / (market S$/sqm over the previous 3 months × floor area))`.
+The trees learn the flat's premium or discount; the price level comes from the market index, which is grown
+at 3% a year for future months. This avoids asking a tree model to extrapolate past its last training year.
+
+Evaluated walk-forward (train on all earlier years, test on the next one):
+
+| Test period | MAE | MAPE | R² |
+|---|---|---|---|
+| 2025 | S$24,462 | 3.75% | 0.972 |
+| 2026 (Jan–Jun) | S$24,361 | 3.76% | 0.973 |
+
+The deployed model is then refit on all data. Price ranges shown in the app are the 16th–84th and
+2.5th–97.5th percentiles of actual ÷ predicted on the 2026 holdout.
+
+**Retrain:** `cd backend && python pipeline.py` (downloads data and geocodes; needs OneMap credentials), or
+`python pipeline.py --from-parquet ../notebooks/data/hdb_resale_price.parquet` to train from the saved enriched dataset.
+Both write `data/model.txt.gz`, `data/model_meta.json` and `outputs/`.
 
 ---
 
 ## 🛠️ Tech Stack
 * **Data Wrangling:** `pandas`, `numpy`
 * **Geospatial Processing:** `geopy`, `requests` (OneMap API integration)
-* **Machine Learning:** `scikit-learn`, `LightGBM`
+* **Machine Learning:** `LightGBM` (`scikit-learn` for metrics during training)
 * **Web Application:** `fastapi`
 
 
@@ -42,8 +63,9 @@ To significantly improve model accuracy, raw data was augmented with auxiliary l
 backend/            FastAPI API → Render
   main.py           API endpoints (/api/predict, /api/search, /api/calculate, /api/config, /api/market-price-psm)
   feature_generator.py
-  pipeline.py       Model training (writes data/ and outputs/)
-  data/             Model pickle + lookup caches
+  model_core.py     Shared feature + prediction logic (used by the API and by training)
+  pipeline.py       Data download, geocoding and model training (writes data/ and outputs/)
+  data/             model.txt.gz, model_meta.json (metrics + market lookup), geocoding caches
   requirements.txt  Slim runtime deps
   Dockerfile        Optional container image (Koyeb, Cloud Run, etc.)
 frontend/           Static site → Vercel

@@ -1,0 +1,154 @@
+"""Shared model definition used by both training (pipeline.py) and serving (main.py).
+
+The model predicts a flat's price relative to the market, not the price itself:
+
+    target = log(resale_price / (market S$/sqm over the previous 3 months * floor_area_sqm))
+
+so the overall price level comes from the market index and the trees only learn
+the premium or discount of this particular flat. Future months are handled by
+growing the market level, which tree models could not extrapolate on their own.
+
+Keep this module free of training-only dependencies: it is imported by the API.
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import os
+
+import lightgbm as lgb
+import numpy as np
+import pandas as pd
+
+MATURE_ESTATES = {
+    "ANG MO KIO", "BEDOK", "BISHAN", "BUKIT MERAH", "BUKIT TIMAH", "CENTRAL AREA",
+    "CLEMENTI", "GEYLANG", "KALLANG/WHAMPOA", "MARINE PARADE", "PASIR RIS",
+    "QUEENSTOWN", "SERANGOON", "TAMPINES", "TOA PAYOH",
+}
+
+CAT_COLS = ["town", "flat_type", "flat_model"]
+NUM_COLS = [
+    "floor_area_sqm", "storey_mid", "remaining_lease_yrs", "lease_commence_date", "is_mature",
+    "dist_to_closest_mrt_km", "dist_to_closest_shopping_mall_km", "dist_to_closest_primary_school_km",
+    "dist_cbd_km", "primary_schools_within_1km", "primary_schools_within_2km",
+    "mrt_within_500m", "mrt_within_1km", "malls_within_500m", "malls_within_1km",
+    "min_distance_to_regional_hub_km",
+    # town x flat_type S$/sqm over the previous 3 months, divided by the market level
+    "tf_rel",
+    "month_num",
+]
+FEATURE_COLS = NUM_COLS + CAT_COLS
+
+MARKET_WINDOW_MONTHS = 3
+DEFAULT_ANNUAL_GROWTH = 0.03
+
+MODEL_FILE = "model.txt.gz"   # LightGBM text model, gzipped
+META_FILE = "model_meta.json"
+
+
+def month_index(year, month):
+    """Months since year 0, so consecutive months differ by 1."""
+    return np.asarray(year) * 12 + np.asarray(month) - 1
+
+
+def remaining_lease_years(lease_commence_date, year, month):
+    """Matches HDB's published remaining lease to within a few months on average."""
+    return np.maximum(0.0, 99.5 - (np.asarray(year) + (np.asarray(month) - 1) / 12 - np.asarray(lease_commence_date)))
+
+
+def tf_key(town: str, flat_type: str) -> str:
+    return f"{str(town).upper().strip()}|{str(flat_type).upper().strip()}"
+
+
+def trailing_market_levels(ym: pd.Series, psm: pd.Series, town: pd.Series, flat_type: pd.Series):
+    """For each month, the median of the monthly median S$/sqm over the previous
+    MARKET_WINDOW_MONTHS months (the current month is excluded, so there is no leakage).
+
+    Returns (market, town_type): two DataFrames indexed by month index, covering the
+    data's months plus one extra month after the last one. That extra month holds the
+    values the API serves for new predictions.
+    """
+    months = range(int(ym.min()), int(ym.max()) + 2)
+    frame = pd.DataFrame({"ym": ym.values, "psm": psm.values,
+                          "key": [tf_key(t, f) for t, f in zip(town, flat_type)]})
+
+    def trailing(monthly: pd.Series) -> pd.Series:
+        full = monthly.reindex(months)
+        return full.shift(1).rolling(MARKET_WINDOW_MONTHS, min_periods=1).median()
+
+    market = trailing(frame.groupby("ym")["psm"].median()).rename("mkt_psm")
+    per_key = frame.groupby(["key", "ym"])["psm"].median().unstack("key")
+    town_type = per_key.reindex(months).shift(1).rolling(MARKET_WINDOW_MONTHS, min_periods=1).median()
+    return market, town_type
+
+
+def to_model_frame(X: pd.DataFrame, categories: dict) -> pd.DataFrame:
+    """Order columns and give categoricals the exact categories seen in training."""
+    X = X[FEATURE_COLS].copy()
+    for c in CAT_COLS:
+        X[c] = pd.Categorical(X[c].astype(str).str.strip(), categories=categories[c])
+    for c in NUM_COLS:
+        X[c] = pd.to_numeric(X[c], errors="coerce")
+    return X
+
+
+def save_booster(booster: lgb.Booster, path: str) -> None:
+    with gzip.open(path, "wt", compresslevel=9) as f:
+        f.write(booster.model_to_string())
+
+
+def load_booster(path: str) -> lgb.Booster:
+    with gzip.open(path, "rt") as f:
+        return lgb.Booster(model_str=f.read())
+
+
+class PriceModel:
+    """Loads model.txt.gz + model_meta.json and turns request rows into prices."""
+
+    def __init__(self, data_dir: str):
+        self.booster = load_booster(os.path.join(data_dir, MODEL_FILE))
+        with open(os.path.join(data_dir, META_FILE)) as f:
+            self.meta = json.load(f)
+        lookup = self.meta["market_lookup"]
+        self.as_of_ym = int(lookup["serve_ym"])   # first month after the training data
+        self.market_psm = float(lookup["market_psm"])
+        self.town_type_psm = lookup["town_type_psm"]
+        self.annual_growth = float(self.meta.get("annual_growth", DEFAULT_ANNUAL_GROWTH))
+
+    # -- lookups ------------------------------------------------------------
+    def town_type_level(self, town: str, flat_type: str):
+        """Recent S$/sqm for a town and flat type, or None if there were no recent sales."""
+        v = self.town_type_psm.get(tf_key(town, flat_type))
+        return None if v is None else float(v)
+
+    def growth_factor(self, year: int, month: int) -> float:
+        months_ahead = max(0, int(month_index(year, month)) - self.as_of_ym)
+        return (1 + self.annual_growth) ** (months_ahead / 12)
+
+    # -- prediction ---------------------------------------------------------
+    def build_features(self, rows: pd.DataFrame) -> pd.DataFrame:
+        """rows needs: year, month_num, town, flat_type, flat_model, floor_area_sqm, storey_mid,
+        lease_commence_date and the distance / count columns. Lease, maturity and the
+        market feature are derived here so clients cannot send inconsistent values."""
+        X = rows.copy()
+        X["town"] = X["town"].astype(str).str.upper().str.strip()
+        X["flat_type"] = X["flat_type"].astype(str).str.upper().str.strip()
+        X["is_mature"] = X["town"].isin(MATURE_ESTATES).astype(int)
+        X["remaining_lease_yrs"] = remaining_lease_years(X["lease_commence_date"], X["year"], X["month_num"])
+        tf = [self.town_type_level(t, f) for t, f in zip(X["town"], X["flat_type"])]
+        X["tf_rel"] = [np.nan if v is None else v / self.market_psm for v in tf]
+        return X
+
+    def predict(self, rows: pd.DataFrame) -> np.ndarray:
+        X = self.build_features(rows)
+        rel = np.exp(self.booster.predict(to_model_frame(X, self.meta["categories"])))
+        growth = np.array([self.growth_factor(y, m) for y, m in zip(X["year"], X["month_num"])])
+        return rel * self.market_psm * growth * X["floor_area_sqm"].to_numpy(dtype=float)
+
+    def price_range(self, price: float) -> dict:
+        """Empirical bands from held-out errors (actual / predicted ratios)."""
+        q = self.meta["error_ratio_quantiles"]
+        return {
+            "price_low_68": round(price * q["p16"], 0), "price_high_68": round(price * q["p84"], 0),
+            "price_low_95": round(price * q["p2_5"], 0), "price_high_95": round(price * q["p97_5"], 0),
+        }

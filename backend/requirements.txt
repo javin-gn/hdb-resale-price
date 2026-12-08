@@ -9,6 +9,5 @@ requests
 pyproj
 numpy>=2
 pandas
-# Must match the version the model pickle was saved with (data/hdb_model_pipeline.pkl)
-scikit-learn==1.9.0
-lightgbm>=4
+# Loads data/model.txt written by pipeline.py (LightGBM 4.x text format)
+lightgbm>=4,<5
