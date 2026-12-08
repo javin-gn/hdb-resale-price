@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>HDB Resale Price Predictor</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" rel="stylesheet">
     <style>
         .search-container { position: relative; }
         .suggestions-box {
@@ -17,6 +18,9 @@
             overflow-y: auto;
         }
         .metric-card { background: #f8f9fa; border-left: 4px solid #0d6efd; }
+        #nearbyMap { height: 340px; border-radius: .375rem; z-index: 0; }
+        .nearby-table { max-height: 320px; overflow-y: auto; }
+        .nearby-table td, .nearby-table th { white-space: nowrap; font-size: .85rem; }
     </style>
 </head>
 <body class="bg-light">
@@ -41,6 +45,40 @@
                             
                             <div id="dataContent" class="d-none">
                                 <h5 id="resName" class="fw-bold mb-3 text-primary"></h5>
+
+                                <!-- Map: pin + recent sales nearby -->
+                                <div class="card border mb-3">
+                                    <div class="card-body p-3">
+                                        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                                            <span class="fw-semibold me-auto">Recent sales nearby</span>
+                                            <select id="nearbyRadius" class="form-select form-select-sm w-auto" aria-label="Radius">
+                                                <option value="100">100 m</option>
+                                                <option value="200" selected>200 m</option>
+                                                <option value="300">300 m</option>
+                                                <option value="500">500 m</option>
+                                            </select>
+                                            <select id="nearbyMonths" class="form-select form-select-sm w-auto" aria-label="Period">
+                                                <option value="6">Last 6 months</option>
+                                                <option value="12" selected>Last 12 months</option>
+                                                <option value="24">Last 24 months</option>
+                                            </select>
+                                            <div class="form-check form-check-inline mb-0">
+                                                <input class="form-check-input" type="checkbox" id="nearbySameType" checked>
+                                                <label class="form-check-label small" for="nearbySameType">Same flat type</label>
+                                            </div>
+                                        </div>
+                                        <div id="nearbyMap"></div>
+                                        <div id="nearbySummary" class="small text-muted mt-2"></div>
+                                        <div class="nearby-table mt-2">
+                                            <table class="table table-sm table-hover mb-0">
+                                                <thead class="table-light sticky-top">
+                                                    <tr><th>Month</th><th>Block</th><th>Type</th><th>Storey</th><th class="text-end">Area</th><th class="text-end">Price</th><th class="text-end">$/sqm</th><th class="text-end">Dist</th></tr>
+                                                </thead>
+                                                <tbody id="nearbyRows"></tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                </div>
                                 <div class="row g-3">
 
                                     <div class="col-md-6">
@@ -68,14 +106,14 @@
 
                                     <div class="col-md-6">
                                         <div class="p-3 border rounded metric-card">
-                                            <small class="text-muted">Historical Price per sqft</small>
+                                            <small class="text-muted">Recent price per sqm (town &amp; flat type)</small>
                                             <div class="fw-bold">$<span id="hist_price_psm">500</span></div>
                                         </div>
                                     </div>
                                     <div class="col-md-6">
                                         <div class="p-3 border rounded metric-card">
                                             <small class="text-muted">Flat Type</small>
-                                            <select id="flat_type" class="form-select" onchange="populatePSM()">
+                                            <select id="flat_type" class="form-select" onchange="populatePSM(); loadNearby();">
                                             </select>
                                         </div>
                                     </div>
@@ -327,6 +365,7 @@
 
     <script src="config.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/js/bootstrap.bundle.min.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script>
         const API_BASE = window.API_BASE_URL || '';
         const addressInput = document.getElementById('addressInput');
@@ -380,6 +419,95 @@
             populateMonths(e.target.value);
         });
 
+        // ---------- Map of recent sales near the pinned address ----------
+        let pin = null, map = null, pinLayer = null, salesLayer = null, nearbySeq = 0;
+        const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        const money = n => '$' + Math.round(n).toLocaleString();
+
+        function ensureMap() {
+            if (map) return;
+            map = L.map('nearbyMap', { scrollWheelZoom: false });
+            // OneMap basemap (Singapore Land Authority)
+            L.tileLayer('https://www.onemap.gov.sg/maps/tiles/Default/{z}/{x}/{y}.png', {
+                minZoom: 11, maxZoom: 19,
+                attribution: '<a href="https://www.onemap.gov.sg/" target="_blank" rel="noopener">OneMap</a> &copy; contributors | <a href="https://www.sla.gov.sg/" target="_blank" rel="noopener">Singapore Land Authority</a>'
+            }).addTo(map);
+            pinLayer = L.layerGroup().addTo(map);
+            salesLayer = L.layerGroup().addTo(map);
+        }
+
+        async function loadNearby() {
+            if (!pin || !Number.isFinite(pin.lat) || !Number.isFinite(pin.lon)) return;
+            const seq = ++nearbySeq;   // only the latest request may update the map and table
+            ensureMap();
+            map.invalidateSize();   // the map's container may have just become visible
+
+            const radius = parseInt(document.getElementById('nearbyRadius').value);
+            const months = parseInt(document.getElementById('nearbyMonths').value);
+            const flatType = document.getElementById('nearbySameType').checked ? document.getElementById('flat_type').value : '';
+
+            pinLayer.clearLayers();
+            L.marker([pin.lat, pin.lon]).bindPopup(`<strong>${esc(pin.address)}</strong>`).addTo(pinLayer);
+            // Fit the view to the radius first: a circle's own getBounds() needs a map that already has a view
+            map.fitBounds(L.latLng(pin.lat, pin.lon).toBounds(radius * 2), { padding: [10, 10] });
+            L.circle([pin.lat, pin.lon], { radius, color: '#0d6efd', weight: 1, fillOpacity: 0.06 }).addTo(pinLayer);
+
+            const summaryEl = document.getElementById('nearbySummary');
+            const rowsEl = document.getElementById('nearbyRows');
+            summaryEl.textContent = 'Loading recent sales…';
+
+            try {
+                const params = new URLSearchParams({ lat: pin.lat, lon: pin.lon, radius, months, limit: 100 });
+                if (flatType) params.set('flat_type', flatType);
+                const res = await fetch(`${API_BASE}/api/nearby?${params}`);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const data = await res.json();
+                if (seq !== nearbySeq) return;   // a newer request superseded this one
+                rowsEl.innerHTML = '';
+                salesLayer.clearLayers();
+                const tx = data.transactions;
+                const scope = `within ${radius} m${flatType ? ', ' + esc(flatType) : ''}, ${esc(data.from_month)} to ${esc(data.data_through)}`;
+
+                if (!tx.length) {
+                    summaryEl.innerHTML = `No sales ${scope}. Try a larger radius or a longer period.`;
+                    return;
+                }
+                const s = data.summary;
+                summaryEl.innerHTML = `<strong>${s.count}</strong> sale${s.count === 1 ? '' : 's'} ${scope} · median ${money(s.median_price)} · median ${money(s.median_psm)}/sqm`
+                    + (s.count > tx.length ? ` · showing latest ${tx.length}` : '');
+
+                // One map marker per block; its popup lists that block's sales
+                const blocks = new Map();
+                tx.forEach(t => {
+                    const key = `${t.lat},${t.lon}`;
+                    if (!blocks.has(key)) blocks.set(key, []);
+                    blocks.get(key).push(t);
+                });
+                blocks.forEach(sales => {
+                    const t0 = sales[0];
+                    const lines = sales.map(t => `${esc(t.month)} · ${esc(t.flat_type)} · ${esc(t.storey_range)} · ${money(t.resale_price)}`).join('<br>');
+                    L.circleMarker([t0.lat, t0.lon], { radius: 6 + Math.min(sales.length, 6), color: '#dc3545', weight: 1, fillOpacity: 0.7 })
+                        .bindPopup(`<strong>Blk ${esc(t0.block)} ${esc(t0.street_name)}</strong><br>${lines}`)
+                        .addTo(salesLayer);
+                });
+
+                rowsEl.innerHTML = tx.map(t => `<tr>
+                    <td>${esc(t.month)}</td><td>${esc(t.block)} ${esc(t.street_name)}</td><td>${esc(t.flat_type)}</td>
+                    <td>${esc(t.storey_range)}</td><td class="text-end">${Math.round(t.floor_area_sqm)} m²</td>
+                    <td class="text-end">${money(t.resale_price)}</td><td class="text-end">${money(t.psm)}</td>
+                    <td class="text-end">${Math.round(t.distance_m)} m</td></tr>`).join('');
+            } catch (err) {
+                if (seq !== nearbySeq) return;
+                console.error('Nearby sales failed:', err);
+                rowsEl.innerHTML = '';
+                salesLayer.clearLayers();
+                summaryEl.textContent = 'Could not load nearby sales.';
+            }
+        }
+
+        ['nearbyRadius', 'nearbyMonths', 'nearbySameType'].forEach(id =>
+            document.getElementById(id).addEventListener('change', loadNearby));
+
         async function populatePSM() {
             const town = document.getElementById('hdb_towns').textContent;
             const flatType = document.getElementById('flat_type').value;
@@ -422,23 +550,25 @@
             const response = await fetch(`${API_BASE}/api/config`);
             const config = await response.json();
 
-            // 1. Populate Flat Type
-            const typeSelect = document.getElementById('flat_type');
-            config.hdb_flat_types.forEach(item => {
-                let option = document.createElement('option');
-                option.value = item;
-                option.textContent = item;
-                typeSelect.appendChild(option);
-            });
+            // Refill a select without duplicating options on each new search; keep the user's choice
+            const fill = (select, items, fallback) => {
+                const previous = select.value;
+                select.innerHTML = '';
+                items.forEach(item => {
+                    const option = document.createElement('option');
+                    option.value = item;
+                    option.textContent = item;
+                    select.appendChild(option);
+                });
+                if (items.includes(previous)) select.value = previous;
+                else if (items.includes(fallback)) select.value = fallback;
+            };
 
-            // 2. Populate Flat Models (Using the list in your new JSON)
-            const modelSelect = document.getElementById('flat_model');
-            config.flat_models.forEach(item => {
-                let option = document.createElement('option');
-                option.value = item;
-                option.textContent = item;
-                modelSelect.appendChild(option);
-            });
+            // 1. Flat type (default 4 ROOM, the most common type)
+            fill(document.getElementById('flat_type'), config.hdb_flat_types, '4 ROOM');
+
+            // 2. Flat model
+            fill(document.getElementById('flat_model'), config.flat_models, 'Model A');
 
             // 4. Initial call to set months for the current year
             populateMonths(currentYear);
@@ -472,14 +602,14 @@
                 const btn = document.createElement('button');
                 btn.className = 'list-group-item list-group-item-action py-2';
                 btn.textContent = place.ADDRESS;
-                btn.onclick = () => fetchMetrics(place.ADDRESS, place.ROAD_NAME);
+                btn.onclick = () => fetchMetrics(place.ADDRESS, place.ROAD_NAME, parseFloat(place.LATITUDE), parseFloat(place.LONGITUDE));
                 suggestionsBox.appendChild(btn);
             });
             suggestionsBox.classList.remove('d-none');
         }
 
         // Metrics fetch logic
-        async function fetchMetrics(address, roadName) {
+        async function fetchMetrics(address, roadName, lat, lon) {
             suggestionsBox.classList.add('d-none');
             addressInput.value = address;
             resultPanel.classList.remove('d-none');
@@ -528,6 +658,10 @@
                 await populateDropdowns();
                 // Add this line to trigger the price update based on default values
                 populatePSM();
+
+                // Map: pin the address and load recent sales around it
+                pin = { lat: Number.isFinite(lat) ? lat : data.lat, lon: Number.isFinite(lon) ? lon : data.lon, address };
+                loadNearby();
 
                 // Directly embedded array generated from genDS.py
                 const storeyRanges = [

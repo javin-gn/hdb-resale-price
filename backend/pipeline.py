@@ -242,6 +242,24 @@ def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_
           f"median APE {h['median_ape']:.2%}  R2 {h['r2']:.4f}")
 
 
+RECENT_TX_FILE = "recent_transactions.csv.gz"
+RECENT_TX_MONTHS = 24
+
+
+def save_recent_transactions(df: pd.DataFrame, data_dir: str = "data", months: int = RECENT_TX_MONTHS):
+    """Last `months` months of sales with coordinates, for the API's nearby-transactions map."""
+    cutoff = df["month"].max() - pd.DateOffset(months=months - 1)
+    cols = ["month", "block", "street_name", "town", "flat_type", "storey_range", "floor_area_sqm",
+            "flat_model", "lease_commence_date", "resale_price", "lat", "lon"]
+    recent = df.loc[df["month"] >= cutoff, cols].copy()
+    recent["month"] = recent["month"].dt.strftime("%Y-%m")
+    recent["lat"], recent["lon"] = recent["lat"].round(6), recent["lon"].round(6)
+    recent = recent.sort_values("month", ascending=False)
+    path = os.path.join(data_dir, RECENT_TX_FILE)
+    recent.to_csv(path, index=False, compression="gzip")
+    print(f"      Saved {path} ({len(recent):,} sales, {recent['month'].min()} to {recent['month'].max()})")
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # 7.  FUTURE PRICE FORECAST
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1153,6 +1171,7 @@ def main():
     df = engineer_features(df_raw)
     results = train_models(df)
     save_artefacts(results, df, data_dir, out_dir)
+    save_recent_transactions(df, data_dir)
     forecast_future(df, data_dir, out_dir)
 
     # Sample prediction through the same code path the API uses

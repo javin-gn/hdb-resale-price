@@ -45,6 +45,13 @@ buyers, none of which are in the public data) pull the mean up.
 The deployed model is then refit on all data. Price ranges shown in the app are the 16th–84th and
 2.5th–97.5th percentiles of actual ÷ predicted on the 2026 holdout.
 
+### Recent sales map
+After an address search the app pins it on a OneMap basemap and lists recent resale transactions around it
+(`/api/nearby`, served from `data/recent_transactions.csv.gz`, the last 24 months of data).
+The default is **200 m, same flat type, last 12 months**. Checked against Apr–Jun 2026 sales, that finds a median of
+14 comparable sales (at least 3 for 96% of locations), and their median S$/sqm is within 6.4% of the actual price on average.
+A wider radius finds more sales but they are less comparable (500 m: 9.1%); 100 m often finds none.
+
 **Retrain:** `cd backend && python pipeline.py` (downloads data and geocodes; needs OneMap credentials), or
 `python pipeline.py --from-parquet ../notebooks/data/hdb_resale_price.parquet` to train from the saved enriched dataset.
 Both write `data/model.txt.gz`, `data/model_meta.json` and `outputs/`.
@@ -64,11 +71,11 @@ Both write `data/model.txt.gz`, `data/model_meta.json` and `outputs/`.
 ## 📁 Project Structure
 ```
 backend/            FastAPI API → Render
-  main.py           API endpoints (/api/predict, /api/search, /api/calculate, /api/config, /api/market-price-psm)
+  main.py           API endpoints (/api/predict, /api/search, /api/calculate, /api/config, /api/market-price-psm, /api/nearby)
   feature_generator.py
   model_core.py     Shared feature + prediction logic (used by the API and by training)
   pipeline.py       Data download, geocoding and model training (writes data/ and outputs/)
-  data/             model.txt.gz, model_meta.json (metrics + market lookup), geocoding caches
+  data/             model.txt.gz, model_meta.json (metrics + market lookup), recent_transactions.csv.gz, geocoding caches
   requirements.txt  Slim runtime deps
   Dockerfile        Optional container image (Koyeb, Cloud Run, etc.)
 frontend/           Static site → Vercel

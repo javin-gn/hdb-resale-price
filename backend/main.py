@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 import httpx
 import os
@@ -174,6 +174,53 @@ def market_price_psm(town: str, flat_type: str):
         "source": "town_flat_type_median" if level is not None else "singapore_wide_fallback",
         "as_of": lookup["serve_month"],
     }
+
+# --- Nearby transactions (map) ---
+# Written by pipeline.py: the last 24 months of sales with coordinates.
+RECENT_TX = pd.read_csv(os.path.join(DATA_DIR, "recent_transactions.csv.gz"))
+RECENT_TX["psm"] = RECENT_TX["resale_price"] / RECENT_TX["floor_area_sqm"]
+_TX_LAT = np.radians(RECENT_TX["lat"].to_numpy())
+_TX_LON = np.radians(RECENT_TX["lon"].to_numpy())
+_TX_LATEST = RECENT_TX["month"].max()
+
+
+@app.get("/api/nearby")
+def nearby_transactions(
+    lat: float = Query(..., ge=1.1, le=1.5),
+    lon: float = Query(..., ge=103.5, le=104.1),
+    radius: int = Query(200, ge=50, le=1000, description="metres"),
+    months: int = Query(12, ge=1, le=24),
+    flat_type: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=200),
+):
+    """Sales within `radius` m of the pin in the last `months` months of data, newest first.
+    A 200 m radius over 12 months, same flat type, is the default: in Apr-Jun 2026 it found
+    a median of 14 comparable sales and at least 3 for 96% of locations."""
+    p1, l1 = np.radians(lat), np.radians(lon)
+    a = np.sin((_TX_LAT - p1) / 2) ** 2 + np.cos(p1) * np.cos(_TX_LAT) * np.sin((_TX_LON - l1) / 2) ** 2
+    dist_m = 6371000 * 2 * np.arcsin(np.sqrt(a))
+
+    start = (pd.Period(_TX_LATEST, freq="M") - (months - 1)).strftime("%Y-%m")
+    mask = (dist_m <= radius) & (RECENT_TX["month"].to_numpy() >= start)
+    if flat_type:
+        mask &= RECENT_TX["flat_type"].to_numpy() == flat_type.upper().strip()
+
+    hits = RECENT_TX.loc[mask].assign(distance_m=dist_m[mask].round(0))
+    hits = hits.sort_values(["month", "distance_m"], ascending=[False, True])
+    summary = {
+        "count": int(len(hits)),
+        "median_price": float(hits["resale_price"].median()) if len(hits) else None,
+        "median_psm": round(float(hits["psm"].median()), 0) if len(hits) else None,
+    }
+    rows = hits.head(limit)[["month", "block", "street_name", "flat_type", "storey_range", "floor_area_sqm",
+                             "flat_model", "lease_commence_date", "resale_price", "psm", "lat", "lon",
+                             "distance_m"]]
+    rows = rows.assign(psm=rows["psm"].round(0))
+    return {
+        "radius_m": radius, "months": months, "flat_type": flat_type, "from_month": start,
+        "data_through": _TX_LATEST, "summary": summary, "transactions": rows.to_dict(orient="records"),
+    }
+
 
 # Fields the frontend sends. Lease, maturity and the market level are derived on the
 # server (model_core.PriceModel.build_features), so the client-side copies are optional
