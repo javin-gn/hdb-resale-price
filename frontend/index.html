@@ -21,6 +21,26 @@
         #nearbyMap { height: 340px; border-radius: .375rem; z-index: 0; }
         .nearby-table { max-height: 320px; overflow-y: auto; }
         .nearby-table td, .nearby-table th { white-space: nowrap; font-size: .85rem; }
+        /* 5-year projection chart */
+        .viz-root {
+            --surface-1: #ffffff; --text-primary: #191919; --text-secondary: #666666;
+            --grid: #e6e6e6; --axis: #bdbdbd;
+            --series-trend: #257de0; --series-flat: #f47230; --series-longrun: #00b894;
+            position: relative;
+        }
+        .viz-root svg { display: block; width: 100%; height: auto; overflow: visible; }
+        .viz-root .tick { font-size: 11px; fill: var(--text-secondary); }
+        .viz-root .end-label { font-size: 11px; fill: var(--text-primary); }
+        .viz-legend { display: flex; flex-wrap: wrap; gap: .25rem 1rem; font-size: .8rem; color: var(--text-primary); }
+        .viz-legend .swatch { display: inline-block; width: 18px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 6px; }
+        .viz-legend .swatch.dashed { border-top-style: dashed; }
+        .viz-tip {
+            position: absolute; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
+            border: 1px solid var(--grid); border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.12);
+            padding: 6px 8px; font-size: .78rem; white-space: nowrap; display: none; z-index: 2;
+        }
+        .viz-tip .row-line { display: flex; align-items: center; gap: 6px; }
+        .viz-tip .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
     </style>
 </head>
 <body class="bg-light">
@@ -312,6 +332,30 @@
                                                 </div>
                                             </div>
                                         </div>
+                                    </div>
+                                </div>
+
+                                <!-- 5-year projection -->
+                                <div class="card border-0 mb-3" id="projectionCard">
+                                    <div class="card-body">
+                                        <div class="fw-semibold">5-year outlook</div>
+                                        <small class="text-muted d-block mb-2">
+                                            Estimated price each quarter under three market scenarios. Every line already allows for the
+                                            lease getting shorter; only the market growth differs. Real prices can move outside this range.
+                                        </small>
+                                        <div class="viz-root">
+                                            <div class="viz-legend mb-2" id="projLegend"></div>
+                                            <div id="projChart" role="img" aria-label="Projected resale price for the next 5 years"></div>
+                                            <div class="viz-tip" id="projTip"></div>
+                                        </div>
+                                        <details class="mt-2 small">
+                                            <summary class="text-muted">Show as table</summary>
+                                            <table class="table table-sm mt-2 mb-0">
+                                                <thead id="projHead"></thead>
+                                                <tbody id="projRows"></tbody>
+                                            </table>
+                                        </details>
+                                        <small class="text-muted d-block mt-1" id="projStatus"></small>
                                     </div>
                                 </div>
 
@@ -823,10 +867,140 @@
                 document.getElementById('median_ape').textContent = data.median_ape || '–';
                 document.getElementById('rmse').textContent     = data.rmse;
                 document.getElementById('resultArea').classList.remove('d-none');
+                loadProjection(payload);
             } catch (err) {
                 console.error("Prediction failed:", err);
             }
         });
+
+        // ---------- 5-year projection ----------
+        const PROJ_STYLE = { trend: { dashed: false }, flat: { dashed: true }, longrun: { dashed: true } };
+        let projSeq = 0;
+
+        async function loadProjection(payload) {
+            const seq = ++projSeq;
+            const status = document.getElementById('projStatus');
+            status.textContent = 'Loading projection…';
+            try {
+                const res = await fetch(`${API_BASE}/api/projection`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const data = await res.json();
+                if (seq !== projSeq) return;            // a newer valuation started meanwhile
+                drawProjection(data);
+                status.textContent = `Based on sales up to ${data.data_through}.`;
+            } catch (err) {
+                if (seq !== projSeq) return;
+                console.error('Projection failed:', err);
+                document.getElementById('projChart').innerHTML = '';
+                status.textContent = 'Projection unavailable right now.';
+            }
+        }
+
+        function drawProjection(data) {
+            const money = n => '$' + Math.round(n).toLocaleString();
+            const kfmt = n => '$' + Math.round(n / 1000).toLocaleString() + 'k';
+            const pct = g => g === 0 ? '0%/yr' : `${g > 0 ? '+' : '−'}${Math.abs(g * 100).toFixed(1)}%/yr`;
+            const color = key => `var(--series-${key})`;
+            const S = data.scenarios, N = data.months.length;
+
+            // Legend: identity is carried by name + line style, not colour alone
+            document.getElementById('projLegend').innerHTML = S.map(s =>
+                `<span><span class="swatch${PROJ_STYLE[s.key].dashed ? ' dashed' : ''}" style="border-color:${color(s.key)}"></span>` +
+                `${s.label} <span class="text-muted">${pct(s.annual_growth)}, ${s.basis}</span></span>`).join('');
+
+            // Geometry (viewBox units; the SVG scales to the card width)
+            const W = 640, H = 260, m = { t: 12, r: 132, b: 26, l: 52 };
+            const iw = W - m.l - m.r, ih = H - m.t - m.b;
+            const all = S.flatMap(s => s.prices);
+            let lo = Math.min(...all), hi = Math.max(...all);
+            const step = niceStep((hi - lo) / 4 || hi * 0.05);
+            lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+            const x = i => m.l + (i / (N - 1)) * iw;
+            const y = v => m.t + ih - ((v - lo) / (hi - lo)) * ih;
+
+            let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+            for (let v = lo; v <= hi + 1e-6; v += step) {
+                svg += `<line x1="${m.l}" x2="${m.l + iw}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)" stroke-width="1"/>` +
+                       `<text class="tick" x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end">${kfmt(v)}</text>`;
+            }
+            // A tick at each January, placed by calendar month (points are quarterly and may skip January)
+            const mIdx = mo => +mo.slice(0, 4) * 12 + (+mo.slice(5, 7) - 1);
+            const m0 = mIdx(data.months[0]), mN = mIdx(data.months[N - 1]);
+            for (let yr = Math.ceil(m0 / 12); yr * 12 <= mN; yr++) {
+                const tx = m.l + ((yr * 12 - m0) / (mN - m0)) * iw;
+                svg += `<line x1="${tx}" x2="${tx}" y1="${m.t + ih}" y2="${m.t + ih + 4}" stroke="var(--axis)"/>` +
+                       `<text class="tick" x="${tx}" y="${H - 6}" text-anchor="middle">${yr}</text>`;
+            }
+            svg += `<line x1="${m.l}" x2="${m.l + iw}" y1="${m.t + ih}" y2="${m.t + ih}" stroke="var(--axis)"/>`;
+
+            // Lines, then end labels nudged apart so they never collide
+            S.forEach(s => {
+                const d = s.prices.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p).toFixed(1)}`).join('');
+                svg += `<path d="${d}" fill="none" stroke="${color(s.key)}" stroke-width="2" stroke-linejoin="round"` +
+                       `${PROJ_STYLE[s.key].dashed ? ' stroke-dasharray="5 4"' : ''}/>`;
+            });
+            const ends = S.map(s => ({ s, y: y(s.prices[N - 1]) })).sort((a, b) => a.y - b.y);
+            for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 14);
+            ends.forEach(e => {
+                svg += `<circle cx="${x(N - 1)}" cy="${y(e.s.prices[N - 1])}" r="4" fill="${color(e.s.key)}" stroke="var(--surface-1)" stroke-width="2"/>` +
+                       `<text class="end-label" x="${x(N - 1) + 9}" y="${e.y + 4}">${e.s.label.replace(' average', '')} ${kfmt(e.s.prices[N - 1])}</text>`;
+            });
+            // Hover layer: crosshair + one dot per series
+            svg += `<line id="projCross" y1="${m.t}" y2="${m.t + ih}" stroke="var(--axis)" stroke-width="1" visibility="hidden"/>` +
+                   S.map(s => `<circle class="proj-hover" data-key="${s.key}" r="4" fill="${color(s.key)}" stroke="var(--surface-1)" stroke-width="2" visibility="hidden"/>`).join('') +
+                   `<rect id="projHit" x="${m.l}" y="0" width="${iw}" height="${H}" fill="transparent"/>`;
+            svg += '</svg>';
+
+            const host = document.getElementById('projChart');
+            host.innerHTML = svg;
+            const svgEl = host.querySelector('svg'), tip = document.getElementById('projTip');
+            const cross = svgEl.querySelector('#projCross'), dots = svgEl.querySelectorAll('.proj-hover');
+
+            function show(clientX) {
+                const r = svgEl.getBoundingClientRect();
+                const vx = ((clientX - r.left) / r.width) * W;
+                const i = Math.max(0, Math.min(N - 1, Math.round(((vx - m.l) / iw) * (N - 1))));
+                cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('visibility', 'visible');
+                dots.forEach(d => {
+                    const s = S.find(s => s.key === d.dataset.key);
+                    d.setAttribute('cx', x(i)); d.setAttribute('cy', y(s.prices[i])); d.setAttribute('visibility', 'visible');
+                });
+                tip.innerHTML = `<div class="fw-semibold mb-1">${data.months[i]} · ${data.remaining_lease_yrs[i]} yrs lease left</div>` +
+                    [...S].sort((a, b) => b.prices[i] - a.prices[i]).map(s =>
+                        `<div class="row-line"><span class="dot" style="background:${color(s.key)}"></span>${s.label}<span class="ms-auto ps-2 fw-semibold">${money(s.prices[i])}</span></div>`).join('');
+                tip.style.display = 'block';
+                const px = (x(i) / W) * r.width, host = svgEl.parentElement.getBoundingClientRect();
+                const left = px + 12 + tip.offsetWidth > r.width ? px - tip.offsetWidth - 12 : px + 12;
+                tip.style.left = `${left + (r.left - host.left)}px`;
+                tip.style.top = `${r.top - host.top + 8}px`;
+            }
+            function hide() {
+                tip.style.display = 'none'; cross.setAttribute('visibility', 'hidden');
+                dots.forEach(d => d.setAttribute('visibility', 'hidden'));
+            }
+            const hit = svgEl.querySelector('#projHit');
+            hit.addEventListener('mousemove', e => show(e.clientX));
+            hit.addEventListener('mouseleave', hide);
+            hit.addEventListener('touchstart', e => show(e.touches[0].clientX), { passive: true });
+            hit.addEventListener('touchmove', e => show(e.touches[0].clientX), { passive: true });
+            hit.addEventListener('touchend', hide);
+
+            // Table view: the first point and each year after
+            const idx = data.months.map((mo, i) => i).filter(i => i === 0 || data.months[i].slice(5) === data.months[0].slice(5));
+            document.getElementById('projHead').innerHTML =
+                `<tr><th>Month</th><th>Lease left</th>${S.map(s => `<th class="text-end">${s.label}</th>`).join('')}</tr>`;
+            document.getElementById('projRows').innerHTML = idx.map(i =>
+                `<tr><td>${data.months[i]}</td><td>${data.remaining_lease_yrs[i]} yrs</td>` +
+                S.map(s => `<td class="text-end">${money(s.prices[i])}</td>`).join('') + '</tr>').join('');
+        }
+
+        function niceStep(raw) {
+            const p = Math.pow(10, Math.floor(Math.log10(raw)));
+            const f = raw / p;
+            return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+        }
 
        
         

@@ -10,7 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pydantic import BaseModel
 import pandas as pd
 import numpy as np
-from model_core import PriceModel
+from model_core import PriceModel, month_index, remaining_lease_years, SCENARIO_LONG_RUN_GROWTH
+from datetime import date
 from typing import Optional
 # Resolve paths relative to this file so the app works regardless of the CWD
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -254,17 +255,21 @@ class ValuationRequest(BaseModel):
     hist_price_psm: Optional[float] = None
 
 
+def request_frame(data: "ValuationRequest") -> pd.DataFrame:
+    return pd.DataFrame([data.model_dump()]).rename(columns={
+        "storey_midpoint": "storey_mid",
+        "flat_models":     "flat_model",
+        "sch_within_1km":  "primary_schools_within_1km",
+        "sch_within_2km":  "primary_schools_within_2km",
+        "mall_count":      "malls_within_1km",
+    })
+
+
 # --- 2. PREDICT ENDPOINT ---
 @app.post("/api/predict")
 async def predict_valuation(data: ValuationRequest):
     try:
-        df = pd.DataFrame([data.model_dump()]).rename(columns={
-            "storey_midpoint": "storey_mid",
-            "flat_models":     "flat_model",
-            "sch_within_1km":  "primary_schools_within_1km",
-            "sch_within_2km":  "primary_schools_within_2km",
-            "mall_count":      "malls_within_1km",
-        })
+        df = request_frame(data)
 
         # Price = (flat's premium vs market, from the model) x recent market S$/sqm
         #         x floor area x growth from the end of the data to the requested month
@@ -294,4 +299,48 @@ async def predict_valuation(data: ValuationRequest):
 
     except Exception as e:
         print(f"Prediction error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# --- 3. MULTI-YEAR PROJECTION ---
+PROJECTION_YEARS = 5
+PROJECTION_STEP_MONTHS = 3
+
+
+@app.post("/api/projection")
+async def project_valuation(data: ValuationRequest):
+    """Price of this flat every quarter for the next 5 years under three market scenarios.
+    Each point is a full model prediction for that month, so the shrinking lease is included;
+    only the market growth differs between scenarios. The request's year/month are ignored."""
+    try:
+        today = date.today()
+        start = int(month_index(today.year, today.month))
+        months = list(range(start, start + PROJECTION_YEARS * 12 + 1, PROJECTION_STEP_MONTHS))
+        # Each point is averaged over all 12 months of the year the model sees, so the lines show the
+        # market scenario and the shorter lease, not the model's month-of-year (seasonal) wiggle.
+        rows = pd.concat([request_frame(data)] * (len(months) * 12), ignore_index=True)
+        rows["year"] = np.repeat([m // 12 for m in months], 12)
+        rows["month_num"] = np.repeat([m % 12 + 1 for m in months], 12)
+        rows["season_month"] = np.tile(np.arange(1, 13), len(months))
+        base = price_model.predict(rows, 0.0).reshape(len(months), 12).mean(axis=1)  # no market growth
+        at = rows.iloc[::12]
+        scenarios = [
+            {"key": "trend",   "label": "Recent trend",     "annual_growth": round(price_model.annual_growth, 4),
+             "basis": "last 6 months of sales"},
+            {"key": "flat",    "label": "Flat market",      "annual_growth": 0.0,
+             "basis": "no market change"},
+            {"key": "longrun", "label": "Long-run average", "annual_growth": SCENARIO_LONG_RUN_GROWTH,
+             "basis": "2017–2026"},
+        ]
+        for s in scenarios:
+            g = [price_model.growth_factor(y, m, s["annual_growth"]) for y, m in zip(at["year"], at["month_num"])]
+            s["prices"] = [round(float(p * f), 0) for p, f in zip(base, g)]
+        return {
+            "months": [f"{m // 12}-{m % 12 + 1:02d}" for m in months],
+            "remaining_lease_yrs": [round(float(v), 1) for v in remaining_lease_years(
+                at["lease_commence_date"].astype(float), at["year"], at["month_num"])],
+            "scenarios": scenarios,
+            "data_through": price_model.meta["trained_through"],
+        }
+    except Exception as e:
+        print(f"Projection error: {e}")
         raise HTTPException(status_code=500, detail=str(e))

@@ -1173,6 +1173,17 @@ def run_pipeline(): #Code for dagster
     return df
 
 
+def drop_incomplete_month(df: pd.DataFrame, today: Optional[date] = None) -> pd.DataFrame:
+    """Sales are listed by registration month, and data.gov.sg adds them through the month,
+    so the current month is always partial (on the 8th: ~25% of a month's sales). Leave it out."""
+    today = today or date.today()
+    month = pd.to_datetime(df["month"])
+    keep = month < pd.Timestamp(today.year, today.month, 1)
+    if (~keep).any():
+        print(f"Leaving out {int((~keep).sum()):,} sales from {today:%Y-%m} (month not finished)")
+    return df[keep].copy()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Train the HDB resale price model.")
     parser.add_argument("--from-parquet", metavar="PATH",
@@ -1192,6 +1203,7 @@ def main():
         if args.save_parquet:
             df_raw.to_parquet(args.save_parquet, index=False)
 
+    df_raw = drop_incomplete_month(df_raw)
     df = engineer_features(df_raw)
     results = train_models(df)
     save_artefacts(results, df, data_dir, out_dir)

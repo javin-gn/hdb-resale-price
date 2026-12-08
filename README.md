@@ -50,6 +50,13 @@ buyers, none of which are in the public data) pull the mean up.
 The deployed model is then refit on all data. Price ranges shown in the app are the 16th–84th and
 2.5th–97.5th percentiles of actual ÷ predicted on the 2026 holdout.
 
+### 5-year outlook
+After a valuation the app charts the flat's estimated price every quarter for the next 5 years (`/api/projection`)
+under three market scenarios: the recent 6-month trend, a flat market (0%), and the 2017–2026 average (+4.7% a year).
+Every point is a full model prediction for that date, so all three lines already include the lease getting shorter;
+each point is averaged over the 12 months of the year so the lines do not carry the model's seasonal wiggle.
+These are scenarios, not a forecast: no model can know where the market goes over 5 years.
+
 ### Recent sales map
 After an address search the app pins it on a OneMap basemap and lists recent resale transactions around it
 (`/api/nearby`, served from `data/recent_transactions.csv.gz`, the last 24 months of data).
@@ -62,7 +69,8 @@ A wider radius finds more sales but they are less comparable (500 m: 9.1%); 100 
 Both write `data/model.txt.gz`, `data/model_meta.json` and `outputs/`.
 
 **Monthly retrain:** `.github/workflows/monthly-retrain.yml` runs the full pipeline on the 3rd of each month
-(and on demand from the Actions tab). It commits the new model only if data.gov.sg has a newer month and the holdout
+(and on demand from the Actions tab). The current month is left out because it is still filling up.
+It commits the new model only if data.gov.sg has a newer month and the holdout
 still passes (MAPE < 6%, R² > 0.95); the push redeploys Render and Vercel. It needs the repository secrets
 `ONEMAP_EMAIL` and `ONEMAP_PASSWORD` (Settings → Secrets and variables → Actions) to geocode new blocks.
 

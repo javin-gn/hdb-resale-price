@@ -42,6 +42,9 @@ FEATURE_COLS = NUM_COLS + CAT_COLS
 MARKET_WINDOW_MONTHS = 3
 DEFAULT_ANNUAL_GROWTH = 0.03   # fallback only, for model_meta.json files written before trend growth
 GROWTH_TREND_MONTHS = 6        # growth after the data ends = annualised change of the market level over this many months
+# Long-run scenario for the multi-year projection chart: the median S$/sqm of all resale sales rose
+# 4.7% a year from 2017 to 2026 (data.gov.sg; it fell 1.2% a year over 2017-2019 within that).
+SCENARIO_LONG_RUN_GROWTH = 0.047
 GROWTH_CAP = 0.10              # ... clipped to +/- this, so one odd half-year cannot run away in far-ahead predictions
 
 MODEL_FILE = "model.txt.gz"   # LightGBM text model, gzipped
@@ -146,9 +149,10 @@ class PriceModel:
             "low_sample": bool(hit) and stats["n_sales"] < disp["low_sample_below"],
         }
 
-    def growth_factor(self, year: int, month: int) -> float:
+    def growth_factor(self, year: int, month: int, annual_growth: float = None) -> float:
+        g = self.annual_growth if annual_growth is None else annual_growth
         months_ahead = max(0, int(month_index(year, month)) - self.as_of_ym)
-        return (1 + self.annual_growth) ** (months_ahead / 12)
+        return (1 + g) ** (months_ahead / 12)
 
     # -- prediction ---------------------------------------------------------
     def build_features(self, rows: pd.DataFrame) -> pd.DataFrame:
@@ -160,14 +164,17 @@ class PriceModel:
         X["flat_type"] = X["flat_type"].astype(str).str.upper().str.strip()
         X["is_mature"] = X["town"].isin(MATURE_ESTATES).astype(int)
         X["remaining_lease_yrs"] = remaining_lease_years(X["lease_commence_date"], X["year"], X["month_num"])
+        if "season_month" in X:   # month-of-year the model sees, when it should differ from the sale month
+            X["month_num"] = X["season_month"]
         tf = [self.town_type_level(t, f) for t, f in zip(X["town"], X["flat_type"])]
         X["tf_rel"] = [np.nan if v is None else v / self.market_psm for v in tf]
         return X
 
-    def predict(self, rows: pd.DataFrame) -> np.ndarray:
+    def predict(self, rows: pd.DataFrame, annual_growth: float = None) -> np.ndarray:
+        """annual_growth overrides the market growth assumed after the data ends (default: the recent trend)."""
         X = self.build_features(rows)
         rel = np.exp(self.booster.predict(to_model_frame(X, self.meta["categories"])))
-        growth = np.array([self.growth_factor(y, m) for y, m in zip(X["year"], X["month_num"])])
+        growth = np.array([self.growth_factor(y, m, annual_growth) for y, m in zip(rows["year"], rows["month_num"])])
         return rel * self.market_psm * growth * X["floor_area_sqm"].to_numpy(dtype=float)
 
     def price_range(self, price: float) -> dict:
