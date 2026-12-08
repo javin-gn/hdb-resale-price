@@ -20,7 +20,7 @@ from sklearn.metrics import mean_absolute_error, r2_score, mean_absolute_percent
 from typing import Optional
 
 from model_core import (
-    MATURE_ESTATES, CAT_COLS, NUM_COLS, FEATURE_COLS, DEFAULT_ANNUAL_GROWTH, MODEL_FILE, META_FILE,
+    MATURE_ESTATES, CAT_COLS, NUM_COLS, FEATURE_COLS, GROWTH_TREND_MONTHS, MODEL_FILE, META_FILE, trend_growth,
     month_index, trailing_market_levels, tf_key, to_model_frame, PriceModel, save_booster,
 )
 
@@ -121,6 +121,8 @@ def build_market_lookup(df: pd.DataFrame) -> dict:
         "serve_month": f"{serve_ym // 12}-{serve_ym % 12 + 1:02d}",
         "window_months": 3,
         "market_psm": float(market.loc[serve_ym]),
+        "market_psm_trend_from": float(market.loc[serve_ym - GROWTH_TREND_MONTHS]),
+        "annual_growth": round(trend_growth(market, serve_ym), 4),
         "town_type_psm": {k: round(float(v), 2) for k, v in row.items()},
         "display": build_display_psm(df),
     }
@@ -229,7 +231,8 @@ def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_
         "categories": results["categories"],
         "trained_through": df["month"].max().strftime("%Y-%m"),
         "base_year": int(df["year"].max()),
-        "annual_growth": DEFAULT_ANNUAL_GROWTH,
+        "annual_growth": lookup["annual_growth"],
+        "growth_basis": f"market S$/sqm trend over the last {GROWTH_TREND_MONTHS} months, annualised, capped",
         "holdout": h,
         "folds": results["folds"],
         "error_ratio_quantiles": results["error_ratio_quantiles"],

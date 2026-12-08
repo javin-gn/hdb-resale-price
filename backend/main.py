@@ -283,6 +283,8 @@ async def predict_valuation(data: ValuationRequest):
             "raw_base_price":   round(final_price / time_factor, 0),
             "time_factor":      round(time_factor, 4),
             "market_as_of":     price_model.meta["market_lookup"]["serve_month"],
+            "data_through":     price_model.meta["trained_through"],
+            "annual_growth":    round(price_model.annual_growth, 4),
             "model_r2":         f"{model_r2 * 100:.2f}%",
             "mae":              f"S${mae:,.0f}",
             "mape":             f"{mape:.1%}",

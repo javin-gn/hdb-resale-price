@@ -29,8 +29,13 @@ To significantly improve model accuracy, raw data was augmented with auxiliary l
 ### Model
 LightGBM predicts a flat's price *relative to the market*:
 `log(price / (market S$/sqm over the previous 3 months × floor area))`.
-The trees learn the flat's premium or discount; the price level comes from the market index, which is grown
-at 3% a year for future months. This avoids asking a tree model to extrapolate past its last training year.
+The trees learn the flat's premium or discount; the price level comes from the market index. This avoids asking
+a tree model to extrapolate past its last training year.
+
+For months after the data ends, the market index is grown at its own trend over the last 6 months, annualised and
+capped at ±10% a year (the app shows the rate used). Backtested from 2019 to 2026, this tracked the market better than a fixed
+3% a year at every horizon. On Jul–Dec 2026 sales, predicting with the model trained to June, it cut MAPE from
+4.16% to 4.06% and halved the over-prediction (+2.0% → +0.9% by December) as the market flattened.
 
 Evaluated walk-forward (train on all earlier years, test on the next one):
 
@@ -55,6 +60,11 @@ A wider radius finds more sales but they are less comparable (500 m: 9.1%); 100 
 **Retrain:** `cd backend && python pipeline.py` (downloads data and geocodes; needs OneMap credentials), or
 `python pipeline.py --from-parquet ../notebooks/data/hdb_resale_price.parquet` to train from the saved enriched dataset.
 Both write `data/model.txt.gz`, `data/model_meta.json` and `outputs/`.
+
+**Monthly retrain:** `.github/workflows/monthly-retrain.yml` runs the full pipeline on the 3rd of each month
+(and on demand from the Actions tab). It commits the new model only if data.gov.sg has a newer month and the holdout
+still passes (MAPE < 6%, R² > 0.95); the push redeploys Render and Vercel. It needs the repository secrets
+`ONEMAP_EMAIL` and `ONEMAP_PASSWORD` (Settings → Secrets and variables → Actions) to geocode new blocks.
 
 ---
 

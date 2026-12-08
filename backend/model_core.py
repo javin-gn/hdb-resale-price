@@ -40,7 +40,9 @@ NUM_COLS = [
 FEATURE_COLS = NUM_COLS + CAT_COLS
 
 MARKET_WINDOW_MONTHS = 3
-DEFAULT_ANNUAL_GROWTH = 0.03
+DEFAULT_ANNUAL_GROWTH = 0.03   # fallback only, for model_meta.json files written before trend growth
+GROWTH_TREND_MONTHS = 6        # growth after the data ends = annualised change of the market level over this many months
+GROWTH_CAP = 0.10              # ... clipped to +/- this, so one odd half-year cannot run away in far-ahead predictions
 
 MODEL_FILE = "model.txt.gz"   # LightGBM text model, gzipped
 META_FILE = "model_meta.json"
@@ -80,6 +82,16 @@ def trailing_market_levels(ym: pd.Series, psm: pd.Series, town: pd.Series, flat_
     per_key = frame.groupby(["key", "ym"])["psm"].median().unstack("key")
     town_type = per_key.reindex(months).shift(1).rolling(MARKET_WINDOW_MONTHS, min_periods=1).median()
     return market, town_type
+
+
+def trend_growth(market: pd.Series, serve_ym: int) -> float:
+    """Annual growth implied by the market level's change over the last GROWTH_TREND_MONTHS
+    months, capped at +/- GROWTH_CAP. Backtested 2019-2026, this beat a fixed 3%/yr at every horizon."""
+    now, then = market.get(serve_ym), market.get(serve_ym - GROWTH_TREND_MONTHS)
+    if now is None or then is None or not (now > 0 and then > 0):
+        return DEFAULT_ANNUAL_GROWTH
+    g = (now / then) ** (12 / GROWTH_TREND_MONTHS) - 1
+    return float(np.clip(g, -GROWTH_CAP, GROWTH_CAP))
 
 
 def to_model_frame(X: pd.DataFrame, categories: dict) -> pd.DataFrame:

@@ -87,7 +87,7 @@
  },
  "trained_through": "2026-06",
  "base_year": 2026,
- "annual_growth": 0.03,
+ "annual_growth": 0.004,
  "holdout": {
   "mae": 24332.39971297426,
   "rmse": 34639.87413346661,
@@ -131,6 +131,8 @@
   "serve_month": "2026-07",
   "window_months": 3,
   "market_psm": 6505.376344086021,
+  "market_psm_trend_from": 6492.537313432836,
+  "annual_growth": 0.004,
   "town_type_psm": {
    "ANG MO KIO|2 ROOM": 6886.36,
    "ANG MO KIO|3 ROOM": 5895.52,
@@ -749,5 +751,6 @@
     }
    }
   }
- }
+ },
+ "growth_basis": "market S$/sqm trend over the last 6 months, annualised, capped"
 }

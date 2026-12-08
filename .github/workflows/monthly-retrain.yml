@@ -1,0 +1,94 @@
+# Retrain the model on the latest HDB resale data from data.gov.sg once a month,
+# and commit the new model files. Render and Vercel redeploy from the push.
+#
+# Needs two repository secrets (Settings → Secrets and variables → Actions):
+#   ONEMAP_EMAIL, ONEMAP_PASSWORD  — used to geocode blocks not yet in coords_cache.json
+name: Monthly retrain
+
+on:
+  schedule:
+    - cron: "0 18 3 * *"   # 3rd of each month, 02:00 Singapore time
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Commit even if the data has no new month"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: monthly-retrain
+  cancel-in-progress: false
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt scikit-learn
+
+      - name: Record the current model
+        id: before
+        run: |
+          echo "trained_through=$(python -c 'import json; print(json.load(open("data/model_meta.json"))["trained_through"])')" >> "$GITHUB_OUTPUT"
+
+      - name: Download data and retrain
+        env:
+          ONEMAP_EMAIL: ${{ secrets.ONEMAP_EMAIL }}
+          ONEMAP_PASSWORD: ${{ secrets.ONEMAP_PASSWORD }}
+        run: |
+          if [ -z "$ONEMAP_EMAIL" ] || [ -z "$ONEMAP_PASSWORD" ]; then
+            echo "::error::Add the ONEMAP_EMAIL and ONEMAP_PASSWORD repository secrets"; exit 1
+          fi
+          set -o pipefail
+          python -u pipeline.py | tee "$RUNNER_TEMP/retrain.log"
+          # The pipeline carries on without a OneMap token (new blocks are then dropped): don't ship that
+          grep -q "Handshake successful" "$RUNNER_TEMP/retrain.log" || { echo "::error::OneMap login failed"; exit 1; }
+
+      - name: Check the new model
+        id: after
+        run: |
+          python - <<'EOF'
+          import json, os
+          m = json.load(open("data/model_meta.json"))
+          h = m["holdout"]
+          print(f"trained_through {m['trained_through']}  holdout {h['test_year']}: MAPE {h['mape']:.2%}  "
+                f"median {h['median_ape']:.2%}  R2 {h['r2']:.4f}  growth {m['annual_growth']:+.2%}/yr")
+          # Refuse to ship a model that is clearly broken
+          assert h["mape"] < 0.06, f"holdout MAPE {h['mape']:.2%} is above 6%"
+          assert h["r2"] > 0.95, f"holdout R2 {h['r2']:.4f} is below 0.95"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"trained_through={m['trained_through']}\n")
+              f.write(f"summary=MAPE {h['mape']:.2%}, median {h['median_ape']:.2%}, R2 {h['r2']:.4f}\n")
+          EOF
+          python -c "from model_core import PriceModel; PriceModel('data')"   # the API can load it
+
+      - name: Commit and push
+        if: steps.after.outputs.trained_through != steps.before.outputs.trained_through || inputs.force
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/ outputs/
+          if git diff --cached --quiet; then echo "Nothing changed"; exit 0; fi
+          git commit -m "Retrain on data through ${{ steps.after.outputs.trained_through }}" \
+                     -m "Holdout: ${{ steps.after.outputs.summary }}"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+      - name: No new data
+        if: steps.after.outputs.trained_through == steps.before.outputs.trained_through && !inputs.force
+        run: echo "data.gov.sg has no month after ${{ steps.before.outputs.trained_through }}; nothing committed."

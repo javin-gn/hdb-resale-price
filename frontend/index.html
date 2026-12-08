@@ -262,6 +262,7 @@
                                         <small class="text-muted text-uppercase fw-semibold letter-spacing-1">Estimated Resale Price</small>
                                         <div class="display-5 fw-bold text-primary mt-1" id="predictedPrice"></div>
                                         <small class="text-muted" id="predictionDate"></small>
+                                        <div class="small text-muted mt-1" id="growthNote"></div>
                                     </div>
                                 </div>
 
@@ -785,6 +786,16 @@
                 const yr  = document.getElementById('year').value;
                 const mo  = document.getElementById('month').value.toString().padStart(2,'0');
                 document.getElementById('predictionDate').textContent = `Estimated for ${yr}-${mo}`;
+                const growthNote = document.getElementById('growthNote');
+                if (data.data_through && data.annual_growth != null) {
+                    const g = (data.annual_growth * 100).toFixed(1);
+                    growthNote.textContent = `Based on sales up to ${data.data_through}. ` +
+                        (data.time_factor !== 1
+                            ? `Later months assume prices change ${data.annual_growth >= 0 ? '+' : ''}${g}% a year (recent 6-month market trend).`
+                            : '');
+                } else {
+                    growthNote.textContent = '';
+                }
 
                 // Range labels
                 document.getElementById('mapeDisplay').textContent  = data.mape;
