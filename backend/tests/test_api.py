@@ -2,6 +2,8 @@
 import os
 from datetime import date
 
+import numpy as np
+
 from conftest import FLAT
 from model_core import RELEASED_FILES, sha256_file
 
@@ -31,6 +33,12 @@ def test_predict(client, meta):
     assert d["data_through"] == meta["trained_through"]
     assert d["mape"].endswith("%") and d["median_ape"].endswith("%")
     assert d["test_period"]
+
+    # "Check a price": 1st..99th percentiles, rising, and consistent with the 68% / 95% ranges
+    pc = d["price_percentiles"]
+    assert len(pc) == 99 and all(a <= b for a, b in zip(pc, pc[1:]))
+    assert pc[1] <= d["price_low_95"] <= pc[2] and pc[96] <= d["price_high_95"] <= pc[97]
+    assert pc[14] <= d["price_low_68"] <= pc[16] and pc[82] <= d["price_high_68"] <= pc[84]
 
 
 def test_predict_future_uses_growth(client, meta):
@@ -64,6 +72,25 @@ def test_projection(client):
     assert len({x["prices"][0] for x in s.values()}) == 1
     # Long-run growth (+4.7%/yr) must end above a flat market
     assert s["longrun"]["prices"][-1] > s["flat"]["prices"][-1]
+    # Error band: present only when data/horizon_errors.json exists
+    import main
+    assert (d["band"] is None) == (main.price_model.horizon_errors is None)
+
+
+def test_projection_band(client, monkeypatch):
+    """With a horizon backtest file loaded, the band brackets the trend line and widens further ahead."""
+    import main
+    fake = {"data": "2017-02..2026-06", "quantiles": [0.1, 0.5, 0.9], "points": [
+        {"months": 3, "cutoffs": 14, "p10": 0.95, "p50": 1.0, "p90": 1.05},
+        {"months": 60, "cutoffs": 5, "p10": 0.75, "p50": 1.0, "p90": 1.25}]}
+    monkeypatch.setattr(main.price_model, "horizon_errors", fake)
+    d = client.post("/api/projection", json=FLAT).json()
+    b, trend = d["band"], next(x for x in d["scenarios"] if x["key"] == "trend")["prices"]
+    assert b["scenario"] == "trend" and b["share"] == 0.8 and b["start_points"] == 14
+    assert len(b["low"]) == len(b["high"]) == len(trend)
+    assert all(lo < p < hi for lo, p, hi in zip(b["low"], trend, b["high"]))
+    width = [(hi - lo) / p for lo, p, hi in zip(b["low"], trend, b["high"])]
+    assert width[-1] > 3 * width[0]
 
 
 def test_nearby(client):
@@ -81,3 +108,33 @@ def test_market_price_psm(client):
     d = client.get("/api/market-price-psm", params={"town": "ANG MO KIO", "flat_type": "4 ROOM"}).json()
     assert d["hist_price_psm"] > 1000 and d["n_sales"] > 0
     assert d["source"] == "town_flat_type_median"
+
+
+def test_ranges_by_town_and_lease(client, monkeypatch):
+    """With a town / lease band table, a flat gets the most specific range with enough test sales."""
+    import main
+    from model_core import lease_band, pick_range
+
+    assert list(lease_band([45, 59.9, 60, 75, 89.9, 90, 99.5])) == ["<60", "<60", "60-69", "70-79", "80-89", "90+", "90+"]
+
+    def entry(lo68, hi68, n):   # ratios spread evenly in log space between the 95% ends
+        q = {"p2_5": lo68 - 0.04, "p16": lo68, "p84": hi68, "p97_5": hi68 + 0.04}
+        pct = list(np.interp(np.arange(1, 100), [1, 2.5, 16, 84, 97.5, 99],
+                             [q["p2_5"] - 0.01, q["p2_5"], lo68, hi68, q["p97_5"], q["p97_5"] + 0.01]))
+        return {"n": n, "q": q, "pct": pct}
+
+    table = {"overall": entry(0.96, 1.04, 20000), "min_sales": 300,
+             "town_lease": {}, "town": {"QUEENSTOWN": entry(0.92, 1.08, 600)}, "lease_band": {"<60": entry(0.95, 1.05, 6000)}}
+    assert pick_range(table, "queenstown", "70-79")[1] == "town"
+    assert pick_range(table, "TAMPINES", "<60")[1] == "lease_band"
+    assert pick_range(table, "TAMPINES", "90+")[1] == "overall"
+
+    monkeypatch.setitem(main.price_model.meta, "error_ratios_by", table)
+    d = client.post("/api/predict", json=FLAT).json()   # Queenstown
+    price = d["predicted_price"]
+    assert d["range_basis"]["level"] == "town" and d["range_basis"]["n"] == 600
+    assert abs(d["price_low_68"] / price - 0.92) < 0.001 and abs(d["price_high_68"] / price - 1.08) < 0.001
+    assert abs(d["price_percentiles"][15] / price - 0.92) < 0.001
+    other = client.post("/api/predict", json={**FLAT, "town": "TAMPINES", "lease_commence_date": 2020}).json()
+    assert other["range_basis"]["level"] == "overall"
+    assert abs(other["price_high_68"] / other["predicted_price"] - 1.04) < 0.001

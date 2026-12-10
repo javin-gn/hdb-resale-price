@@ -22,6 +22,7 @@ from typing import Optional
 from model_core import (
     MATURE_ESTATES, CAT_COLS, NUM_COLS, FEATURE_COLS, GROWTH_TREND_MONTHS, MODEL_FILE, META_FILE, trend_growth,
     month_index, trailing_market_levels, tf_key, to_model_frame, PriceModel, save_booster, RECENT_TX_FILE,
+    lease_band, pick_range,
 )
 
 TARGET_COL = "resale_price"
@@ -36,6 +37,23 @@ LGB_PARAMS = dict(
 MAX_TREES = 6000
 EARLY_STOP_MONTHS = 6   # last N months of each training window are used to pick the tree count
 MONTHLY_EVAL_MONTHS = 12  # headline accuracy: retrain before each of the last N months, predict only that month
+
+# Bias = mean log(predicted / actual) in the month-by-month test: + means the model prices too high
+# (bad for buyers), - too low (bad for sellers). The retrain refuses a model whose overall bias is
+# past BIAS_LIMIT, and warns about any segment with at least MIN_SEGMENT_SALES test sales past SEGMENT_BIAS_LIMIT.
+BIAS_LIMIT = 0.015
+SEGMENT_BIAS_LIMIT = 0.03
+MIN_SEGMENT_SALES = 300
+
+# Price ranges: actual / predicted quantiles from the month-by-month test, for each town x lease band,
+# town and lease band with at least RANGE_MIN_SALES test sales (a flat gets the most specific one; see
+# model_core.pick_range). The app's 68% and 95% ranges must hold for at least COVERAGE_MIN of sales they
+# were not built from (the retrain refuses a model below these); segments below them get a warning when
+# they have at least COVERAGE_MIN_SALES such sales.
+BAND_QUANTILES = [("p2_5", 0.025), ("p16", 0.16), ("p84", 0.84), ("p97_5", 0.975)]
+RANGE_MIN_SALES = 300
+COVERAGE_MIN = {"68": 0.58, "95": 0.90}
+COVERAGE_MIN_SALES = 150
 
 
 # A. Parse Complex Remaining Lease strings (e.g., '61 years 04 months')
@@ -206,18 +224,19 @@ def train_models(df: pd.DataFrame, eval_years: int = 2):
         last = (te, preds, n_trees)
 
     n_trees = last[2]
-    monthly, y_all, p_all = monthly_evaluation(df, categories, folds)
+    monthly, y_all, p_all, tested = monthly_evaluation(df, categories, folds)
 
-    # Price bands from the month-by-month test (the same setup as the deployed model): actual / predicted
-    ratio = y_all / p_all
-    quantiles = {name: float(np.quantile(ratio, q)) for name, q in
-                 [("p2_5", 0.025), ("p16", 0.16), ("p84", 0.84), ("p97_5", 0.975)]}
+    # Price ranges from the month-by-month test (the same setup as the deployed model): actual / predicted,
+    # overall and by town / lease band
+    ranges = range_table(tested)
+    quantiles, percentiles = ranges["overall"]["q"], ranges["overall"]["pct"]
 
     print(f"      Training final model on all data ({years[0]}–{years[-1]}, {n_trees} trees) ...")
     final, _ = _fit(df, categories, n_trees)
 
     return {"booster": final, "categories": categories, "folds": folds,
-            "holdout": monthly, "error_ratio_quantiles": quantiles}
+            "holdout": monthly, "error_ratio_quantiles": quantiles, "error_ratio_percentiles": percentiles,
+            "error_ratios_by": ranges}
 
 
 def monthly_evaluation(df: pd.DataFrame, categories: dict, folds: list):
@@ -234,7 +253,7 @@ def monthly_evaluation(df: pd.DataFrame, categories: dict, folds: list):
     fmt = lambda ym: f"{ym // 12}-{ym % 12 + 1:02d}"
     print(f"      Month-by-month test {fmt(first_ym)}..{fmt(last_ym)} (retrain before each month, "
           f"{n_trees or 'early-stopped'} trees):")
-    per_month, ys, ps = [], [], []
+    per_month, ys, ps, tested = [], [], [], []
     for ym in range(first_ym, last_ym + 1):
         tr, te = df[df["ym"] < ym], df[df["ym"] == ym]
         if te.empty:
@@ -246,16 +265,137 @@ def monthly_evaluation(df: pd.DataFrame, categories: dict, folds: list):
         ape = np.abs(p - y) / y
         per_month.append({"month": fmt(ym), "test_rows": int(len(te)), "mape": float(ape.mean()),
                           "median_ape": float(np.median(ape)), "bias": float(np.log(p / y).mean())})
-        ys.append(y); ps.append(p)
+        ys.append(y); ps.append(p); tested.append(te[["ym", "town", "flat_type", "remaining_lease_yrs"]])
         print(f"        {fmt(ym)}: {len(te):5,} sales  MAPE {ape.mean():.2%}  median {np.median(ape):.2%}  "
-              f"({time.time() - t0:.0f}s)")
+              f"bias {per_month[-1]['bias']:+.2%}  ({time.time() - t0:.0f}s)")
     y_all, p_all = np.concatenate(ys), np.concatenate(ps)
     m = _metrics(y_all, p_all)
     m.update(method="monthly_refit", from_month=per_month[0]["month"], to_month=per_month[-1]["month"],
              test_rows=int(len(y_all)), trees=n_trees, months=per_month)
+    d = _segment_frame(pd.concat(tested, ignore_index=True), y_all, p_all)
+    m.update(bias_report(d))
+    m.update(coverage_report(d))
+    oot = m["coverage"]["later_months"]
     print(f"      Month-by-month overall: MAE S${m['mae']:,.0f}  MAPE {m['mape']:.2%}  "
-          f"median APE {m['median_ape']:.2%}  R2 {m['r2']:.4f}")
-    return m, y_all, p_all
+          f"median APE {m['median_ape']:.2%}  R2 {m['r2']:.4f}  bias {m['bias']:+.2%}")
+    print(f"      Ranges built from {oot['bands_from']}, tested on {oot['tested_on']}: "
+          f"68% range held for {oot['coverage_68']:.1%}, 95% range for {oot['coverage_95']:.1%}")
+    for s in m["bias_flagged"]:
+        print(f"      ⚠️ {s['segment']} = {s['value']}: bias {s['bias']:+.2%} over {s['n']:,} sales")
+    print(f"      (one range for every flat would have held for {oot['single_range_68']:.1%} / {oot['single_range_95']:.1%})")
+    for s in m["coverage_flagged"]:
+        print(f"      ⚠️ {s['segment']} = {s['value']}: 68% range held for {s['coverage_68']:.1%}, "
+              f"95% for {s['coverage_95']:.1%} over {s['n']:,} sales")
+    return m, y_all, p_all, d
+
+
+SEGMENT_COLS = ["flat_type", "town", "lease_band"]
+
+
+def _segment_frame(seg: pd.DataFrame, y: np.ndarray, p: np.ndarray) -> pd.DataFrame:
+    """One row per test sale: its month, segments, and errors. seg is in the same order as y and p."""
+    y, p = np.asarray(y), np.asarray(p)
+    return pd.DataFrame({
+        "ym": seg["ym"].to_numpy(),
+        "flat_type": seg["flat_type"].to_numpy(),
+        "town": seg["town"].to_numpy(),
+        "lease_band": lease_band(seg["remaining_lease_yrs"].to_numpy()),
+        "log_err": np.log(p / y),
+        "ape": np.abs(p - y) / y,
+        "ratio": y / p,
+    })
+
+
+def band_quantiles(ratio: np.ndarray) -> dict:
+    return {name: float(np.quantile(ratio, q)) for name, q in BAND_QUANTILES}
+
+
+def _ratio_entry(ratio: np.ndarray) -> dict:
+    return {"n": int(len(ratio)), "q": band_quantiles(ratio),
+            "pct": [float(v) for v in np.quantile(ratio, np.arange(1, 100) / 100)]}
+
+
+def range_table(d: pd.DataFrame, min_sales: int = RANGE_MIN_SALES) -> dict:
+    """Actual / predicted quantiles and percentiles: overall, and for each town x lease band, town and
+    lease band with at least min_sales test sales. Read with model_core.pick_range."""
+    table = {"overall": _ratio_entry(d["ratio"].to_numpy()), "min_sales": min_sales}
+    keyed = {"town_lease": d["town"] + "|" + d["lease_band"], "town": d["town"], "lease_band": d["lease_band"]}
+    for level, key in keyed.items():
+        table[level] = {str(k): _ratio_entry(g.to_numpy()) for k, g in d["ratio"].groupby(key) if len(g) >= min_sales}
+    return table
+
+
+def _in_ranges(d: pd.DataFrame, table: dict) -> tuple:
+    """For each sale in d: is the actual price inside its 68% and its 95% range (as picked from table)?"""
+    in68, in95 = np.zeros(len(d), bool), np.zeros(len(d), bool)
+    keys = (d["town"] + "|" + d["lease_band"]).to_numpy()
+    for k in np.unique(keys):
+        rows = keys == k
+        town, band = k.split("|")
+        q = pick_range(table, town, band)[0]["q"]
+        r = d["ratio"].to_numpy()[rows]
+        in68[rows] = (r >= q["p16"]) & (r <= q["p84"])
+        in95[rows] = (r >= q["p2_5"]) & (r <= q["p97_5"])
+    return in68, in95
+
+
+def bias_report(d: pd.DataFrame) -> dict:
+    """Overall bias, bias by flat type / town / remaining lease band, and the segments past SEGMENT_BIAS_LIMIT."""
+    by, flagged = {}, []
+    for col in SEGMENT_COLS:
+        g = d.groupby(col, observed=True).agg(n=("log_err", "size"), bias=("log_err", "mean"), mape=("ape", "mean"))
+        g = g[g["n"] >= MIN_SEGMENT_SALES].sort_values("bias")
+        by[col] = [{"value": str(v), "n": int(r.n), "bias": float(r.bias), "mape": float(r.mape)}
+                   for v, r in g.iterrows()]
+        flagged += [{"segment": col, **s} for s in by[col] if abs(s["bias"]) > SEGMENT_BIAS_LIMIT]
+    return {"bias": float(d["log_err"].mean()), "bias_by": by, "bias_flagged": flagged,
+            "bias_limits": {"overall": BIAS_LIMIT, "segment": SEGMENT_BIAS_LIMIT, "min_segment_sales": MIN_SEGMENT_SALES}}
+
+
+def coverage_report(d: pd.DataFrame) -> dict:
+    """How often the app's 68% / 95% price ranges contain the actual price, on sales they were not built from:
+    ranges built (as the retrain builds them, by town and lease band) from the first half of the test months,
+    checked on the second half, overall and within each segment. The deployed ranges likewise come from past
+    months and are applied to the next. For comparison, also one range for every flat (single_range_*)."""
+    months = sorted(d["ym"].unique())
+    half = (len(months) + 1) // 2
+    early_mask = d["ym"].isin(months[:half])
+    early, late = d[early_mask], d[~early_mask].reset_index(drop=True)
+    # Half the test months, so half the sales: build ranges with half the minimum
+    table = range_table(early, RANGE_MIN_SALES // 2)
+    in68, in95 = _in_ranges(late, table)
+    single = {"overall": table["overall"]}
+    s68, s95 = _in_ranges(late, single)
+    fmt = lambda ym: f"{ym // 12}-{ym % 12 + 1:02d}"
+    later = {"bands_from": f"{fmt(months[0])}..{fmt(months[half - 1])}",
+             "tested_on": f"{fmt(months[half])}..{fmt(months[-1])}", "n": int(len(late)),
+             "coverage_68": float(in68.mean()), "coverage_95": float(in95.mean()),
+             "single_range_68": float(s68.mean()), "single_range_95": float(s95.mean())}
+
+    by, flagged = {}, []
+    for col in SEGMENT_COLS:
+        rows = []
+        for v, idx in late.groupby(col, observed=True).groups.items():
+            if len(idx) >= COVERAGE_MIN_SALES:
+                rows.append({"value": str(v), "n": int(len(idx)),
+                             "coverage_68": float(in68[idx].mean()), "coverage_95": float(in95[idx].mean()),
+                             "single_range_68": float(s68[idx].mean()), "single_range_95": float(s95[idx].mean())})
+        by[col] = sorted(rows, key=lambda r: r["coverage_68"])
+        flagged += [{"segment": col, **r} for r in by[col]
+                    if r["coverage_68"] < COVERAGE_MIN["68"] or r["coverage_95"] < COVERAGE_MIN["95"]]
+    return {"coverage": {"later_months": later, "by": by}, "coverage_flagged": flagged,
+            "coverage_limits": {"min_68": COVERAGE_MIN["68"], "min_95": COVERAGE_MIN["95"],
+                                "min_segment_sales": COVERAGE_MIN_SALES}}
+
+
+def _round_floats(x, nd: int):
+    if isinstance(x, float):
+        return round(x, nd)
+    if isinstance(x, dict):
+        return {k: _round_floats(v, nd) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_round_floats(v, nd) for v in x]
+    return x
 
 
 def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_dir: str = "outputs"):
@@ -277,6 +417,8 @@ def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_
         "holdout": h,
         "folds": results["folds"],
         "error_ratio_quantiles": results["error_ratio_quantiles"],
+        "error_ratio_percentiles": [round(r, 5) for r in results["error_ratio_percentiles"]],
+        "error_ratios_by": _round_floats(results["error_ratios_by"], 5),
         "market_lookup": lookup,
     }
     with open(os.path.join(data_dir, META_FILE), "w") as f:
@@ -287,7 +429,9 @@ def save_artefacts(results: dict, df: pd.DataFrame, data_dir: str = "data", out_
         "test_period": f"{h['from_month']}..{h['to_month']}", "test_rows": h["test_rows"],
         "mae_sgd": round(h["mae"], 2), "rmse_sgd": round(h["rmse"], 2),
         "mape": round(h["mape"], 4), "median_ape": round(h["median_ape"], 4), "r2": round(h["r2"], 4),
-        "months": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in mo.items()} for mo in h["months"]],
+        "bias": round(h["bias"], 4), "bias_flagged": h["bias_flagged"], "bias_by": h["bias_by"],
+        "coverage": h["coverage"], "coverage_flagged": h["coverage_flagged"],
+        "months":[{k: (round(v, 4) if isinstance(v, float) else v) for k, v in mo.items()} for mo in h["months"]],
         "yearly_folds": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in f.items()} for f in results["folds"]],
     }}
     with open(os.path.join(out_dir, "evaluation_report.json"), "w") as f:

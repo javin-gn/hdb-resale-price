@@ -67,14 +67,27 @@ jobs:
           m = json.load(open("data/model_meta.json"))
           h = m["holdout"]
           print(f"trained_through {m['trained_through']}  holdout {h['from_month']}..{h['to_month']} month by month: MAPE {h['mape']:.2%}  "
-                f"median {h['median_ape']:.2%}  R2 {h['r2']:.4f}  growth {m['annual_growth']:+.2%}/yr")
-          # Refuse to ship a model that is clearly broken
+                f"median {h['median_ape']:.2%}  R2 {h['r2']:.4f}  bias {h['bias']:+.2%}  growth {m['annual_growth']:+.2%}/yr")
+          # Segments priced consistently too high (hurts buyers) or too low (hurts sellers): warn, don't block
+          for s in h["bias_flagged"]:
+              print(f"::warning::Bias {s['bias']:+.2%} for {s['segment']} {s['value']} ({s['n']:,} test sales)")
+          for s in h["coverage_flagged"]:
+              print(f"::warning::Price ranges too narrow for {s['segment']} {s['value']}: 68% range held for "
+                    f"{s['coverage_68']:.1%}, 95% for {s['coverage_95']:.1%} ({s['n']:,} test sales)")
+          # The 68% / 95% ranges, built from earlier test months, must hold on later ones
+          c, lim = h["coverage"]["later_months"], h["coverage_limits"]
+          print(f"ranges from {c['bands_from']} on {c['tested_on']}: 68% held {c['coverage_68']:.1%}, 95% held {c['coverage_95']:.1%}")
+          assert c["coverage_68"] >= lim["min_68"], f"68% range held for only {c['coverage_68']:.1%} of later sales"
+          assert c["coverage_95"] >= lim["min_95"], f"95% range held for only {c['coverage_95']:.1%} of later sales"
+          # Refuse to ship a model that is clearly broken, or that leans towards buyers or sellers overall
           assert h["mape"] < 0.06, f"holdout MAPE {h['mape']:.2%} is above 6%"
           assert h["r2"] > 0.95, f"holdout R2 {h['r2']:.4f} is below 0.95"
+          limit = h["bias_limits"]["overall"]
+          assert abs(h["bias"]) <= limit, f"holdout bias {h['bias']:+.2%} is beyond ±{limit:.1%}"
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"trained_through={m['trained_through']}\n")
               f.write(f"summary={h['from_month']}..{h['to_month']} month by month: MAPE {h['mape']:.2%}, "
-                      f"median {h['median_ape']:.2%}, R2 {h['r2']:.4f}\n")
+                      f"median {h['median_ape']:.2%}, R2 {h['r2']:.4f}, bias {h['bias']:+.2%}\n")
           EOF
           python -c "from model_core import PriceModel; PriceModel('data')"   # the API can load it
 

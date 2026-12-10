@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import time
+from statistics import NormalDist
 import urllib.request
 
 import lightgbm as lgb
@@ -51,7 +52,24 @@ SCENARIO_LONG_RUN_GROWTH = 0.047
 GROWTH_CAP = 0.10              # ... clipped to +/- this, so one odd half-year cannot run away in far-ahead predictions
 
 MODEL_FILE = "model.txt.gz"   # LightGBM text model, gzipped
+HORIZON_FILE = "horizon_errors.json"   # error band for the projection chart, from horizon_backtest.py (optional)
 META_FILE = "model_meta.json"
+
+
+def _percentiles_from_quantiles(q: dict) -> list:
+    """Approximate 1st..99th percentile ratios from the 2.5/16/84/97.5% ones: log ratio is interpolated
+    linearly against the normal z-score (median = midpoint of the 16% and 84% ones), and extended
+    beyond the 2.5% / 97.5% points along the outer segments."""
+    nd = NormalDist()
+    z_knots = [nd.inv_cdf(0.025), nd.inv_cdf(0.16), 0.0, nd.inv_cdf(0.84), nd.inv_cdf(0.975)]
+    logs = [np.log(q["p2_5"]), np.log(q["p16"]), (np.log(q["p16"]) + np.log(q["p84"])) / 2,
+            np.log(q["p84"]), np.log(q["p97_5"])]
+    z = np.array([nd.inv_cdf(k / 100) for k in range(1, 100)])
+    out = np.interp(z, z_knots, logs)
+    lo, hi = z < z_knots[0], z > z_knots[-1]
+    out[lo] = logs[0] + (z[lo] - z_knots[0]) * (logs[1] - logs[0]) / (z_knots[1] - z_knots[0])
+    out[hi] = logs[-1] + (z[hi] - z_knots[-1]) * (logs[-1] - logs[-2]) / (z_knots[-1] - z_knots[-2])
+    return np.exp(out).tolist()
 
 
 def month_index(year, month):
@@ -62,6 +80,27 @@ def month_index(year, month):
 def remaining_lease_years(lease_commence_date, year, month):
     """Matches HDB's published remaining lease to within a few months on average."""
     return np.maximum(0.0, 99.5 - (np.asarray(year) + (np.asarray(month) - 1) / 12 - np.asarray(lease_commence_date)))
+
+
+LEASE_BANDS = [0, 60, 70, 80, 90, 100]            # remaining lease years
+LEASE_BAND_LABELS = ["<60", "60-69", "70-79", "80-89", "90+"]
+
+
+def lease_band(years) -> np.ndarray:
+    """Label of the remaining lease band for each value in `years` (array-like)."""
+    idx = np.clip(np.searchsorted(LEASE_BANDS, np.asarray(years, dtype=float), side="right") - 1, 0, len(LEASE_BAND_LABELS) - 1)
+    return np.array(LEASE_BAND_LABELS)[idx]
+
+
+def pick_range(table: dict, town: str, band: str) -> tuple:
+    """The most specific error-ratio entry with enough test sales: town x lease band, then town,
+    then lease band, then overall. Returns (entry, level)."""
+    town = str(town).upper().strip()
+    for level, key in (("town_lease", f"{town}|{band}"), ("town", town), ("lease_band", band)):
+        hit = table.get(level, {}).get(key)
+        if hit:
+            return hit, level
+    return table["overall"], "overall"
 
 
 def tf_key(town: str, flat_type: str) -> str:
@@ -181,6 +220,11 @@ class PriceModel:
         self.market_psm = float(lookup["market_psm"])
         self.town_type_psm = lookup["town_type_psm"]
         self.annual_growth = float(self.meta.get("annual_growth", DEFAULT_ANNUAL_GROWTH))
+        band_path = os.path.join(data_dir, HORIZON_FILE)
+        self.horizon_errors = None
+        if os.path.exists(band_path):
+            with open(band_path) as f:
+                self.horizon_errors = json.load(f)
 
     # -- lookups ------------------------------------------------------------
     def town_type_level(self, town: str, flat_type: str):
@@ -229,10 +273,41 @@ class PriceModel:
         growth = np.array([self.growth_factor(y, m, annual_growth) for y, m in zip(rows["year"], rows["month_num"])])
         return rel * self.market_psm * growth * X["floor_area_sqm"].to_numpy(dtype=float)
 
-    def price_range(self, price: float) -> dict:
-        """Empirical bands from held-out errors (actual / predicted ratios)."""
+    def error_ratios(self, town: str = None, lease_yrs: float = None) -> tuple:
+        """Actual / predicted ratios from the month-by-month test for flats like this one:
+        ({"q": 4 quantiles, "pct": 1st..99th percentiles, "n": test sales}, basis dict).
+        Uses the town / lease band table when the model has one and town and lease are given."""
+        table = self.meta.get("error_ratios_by")
+        if table and town is not None and lease_yrs is not None:
+            band = str(lease_band([lease_yrs])[0])
+            entry, level = pick_range(table, town, band)
+            return entry, {"level": level, "town": str(town).upper().strip(), "lease_band": band, "n": entry["n"]}
+        # Models trained before the table existed: one range for every flat
         q = self.meta["error_ratio_quantiles"]
+        pct = self.meta.get("error_ratio_percentiles") or _percentiles_from_quantiles(q)
+        return {"q": q, "pct": pct, "n": self.meta.get("holdout", {}).get("test_rows")}, {"level": "overall"}
+
+    def price_range(self, price: float, town: str = None, lease_yrs: float = None) -> dict:
+        """Empirical bands from held-out errors (actual / predicted ratios)."""
+        q = self.error_ratios(town, lease_yrs)[0]["q"]
         return {
             "price_low_68": round(price * q["p16"], 0), "price_high_68": round(price * q["p84"], 0),
             "price_low_95": round(price * q["p2_5"], 0), "price_high_95": round(price * q["p97_5"], 0),
         }
+
+    def horizon_band(self, months_ahead) -> "tuple | None":
+        """(low, high) ratios of actual / trend-predicted price for points `months_ahead` months after the
+        data ends, from the horizon backtest: interpolated in log between its horizons and held flat
+        outside them. None if there is no backtest file."""
+        if not self.horizon_errors:
+            return None
+        pts = sorted(self.horizon_errors["points"], key=lambda p: p["months"])
+        xs = [p["months"] for p in pts]
+        lo = np.exp(np.interp(months_ahead, xs, [np.log(p["p10"]) for p in pts]))
+        hi = np.exp(np.interp(months_ahead, xs, [np.log(p["p90"]) for p in pts]))
+        return lo, hi
+
+    def price_percentiles(self, price: float, town: str = None, lease_yrs: float = None) -> list:
+        """Price at the 1st..99th percentile of what flats like this, predicted at `price`, actually sold
+        for (from the month-by-month test's actual / predicted ratios). For the "check a price" feature."""
+        return [round(price * r, 0) for r in self.error_ratios(town, lease_yrs)[0]["pct"]]

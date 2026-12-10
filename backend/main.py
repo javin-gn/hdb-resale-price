@@ -278,7 +278,10 @@ async def predict_valuation(data: ValuationRequest):
         #         x floor area x growth from the end of the data to the requested month
         final_price = float(price_model.predict(df)[0])
         time_factor = price_model.growth_factor(data.year, data.month_num)
-        bands = price_model.price_range(final_price)
+        # Ranges from the test errors of flats in the same town and remaining lease band, when there were enough
+        lease_yrs = float(remaining_lease_years(data.lease_commence_date, data.year, data.month_num))
+        bands = price_model.price_range(final_price, data.town, lease_yrs)
+        _, range_basis = price_model.error_ratios(data.town, lease_yrs)
 
         print(f"  predict: {data.town} {data.flat_type} {data.year}-{data.month_num:02d} "
               f"factor={time_factor:.4f} → S${final_price:,.0f} "
@@ -287,6 +290,8 @@ async def predict_valuation(data: ValuationRequest):
         return {
             "predicted_price":  round(final_price, 0),
             **bands,
+            "price_percentiles": price_model.price_percentiles(final_price, data.town, lease_yrs),  # 1st..99th, "check a price"
+            "range_basis":      range_basis,
             "mape_pct":         round(mape * 100, 2),
             "raw_base_price":   round(final_price / time_factor, 0),
             "time_factor":      round(time_factor, 4),
@@ -339,8 +344,19 @@ async def project_valuation(data: ValuationRequest):
         for s in scenarios:
             g = [price_model.growth_factor(y, m, s["annual_growth"]) for y, m in zip(at["year"], at["month_num"])]
             s["prices"] = [round(float(p * f), 0) for p, f in zip(base, g)]
+        # Error band around the trend line: how far actual prices fell from past projections this far ahead
+        band = None
+        ratios = price_model.horizon_band(np.array(months) - (price_model.as_of_ym - 1))
+        if ratios is not None:
+            trend = next(s for s in scenarios if s["key"] == "trend")["prices"]
+            he = price_model.horizon_errors
+            band = {"scenario": "trend", "share": round(he["quantiles"][2] - he["quantiles"][0], 2),
+                    "low": [round(float(p * r), 0) for p, r in zip(trend, ratios[0])],
+                    "high": [round(float(p * r), 0) for p, r in zip(trend, ratios[1])],
+                    "start_points": max(p["cutoffs"] for p in he["points"]), "data": he["data"]}
         return {
             "months": [f"{m // 12}-{m % 12 + 1:02d}" for m in months],
+            "band": band,
             "remaining_lease_yrs": [round(float(v), 1) for v in remaining_lease_years(
                 at["lease_commence_date"].astype(float), at["year"], at["month_num"])],
             "scenarios": scenarios,

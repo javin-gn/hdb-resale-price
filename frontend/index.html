@@ -34,6 +34,7 @@
         .viz-legend { display: flex; flex-wrap: wrap; gap: .25rem 1rem; font-size: .8rem; color: var(--text-primary); }
         .viz-legend .swatch { display: inline-block; width: 18px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 6px; }
         .viz-legend .swatch.dashed { border-top-style: dashed; }
+        .viz-legend .swatch-band { display: inline-block; width: 18px; height: 10px; opacity: .25; vertical-align: middle; margin-right: 6px; border-radius: 2px; }
         .viz-tip {
             position: absolute; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
             border: 1px solid var(--grid); border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.12);
@@ -310,6 +311,10 @@
                                             <!-- Centre marker (predicted price) -->
                                             <div id="centreMarker" class="position-absolute top-0"
                                                  style="width:3px; background:#0d6efd; height:28px; transform:translateX(-50%);"></div>
+                                            <!-- Checked price marker (from "Check a price") -->
+                                            <div id="checkMarker" class="position-absolute d-none"
+                                                 style="top:-4px; width:3px; height:36px; background:#212529; transform:translateX(-50%);"
+                                                 title="The price you checked"></div>
                                         </div>
 
                                         <!-- 68% band labels -->
@@ -331,6 +336,27 @@
                                                     <span class="fw-semibold small text-secondary" id="range95Text"></span>
                                                 </div>
                                             </div>
+                                        </div>
+                                        <small class="text-muted d-block mt-2" id="rangeBasis"></small>
+                                    </div>
+                                </div>
+
+                                <!-- Check a price: where an asking price or offer falls among sales of flats like this -->
+                                <div class="card border-0 bg-light mb-3">
+                                    <div class="card-body">
+                                        <label for="checkPriceInput" class="small text-muted fw-semibold d-block mb-1">CHECK A PRICE</label>
+                                        <small class="text-muted d-block mb-2">
+                                            Enter an asking price, offer or valuation to see how it compares with what flats like this sell for.
+                                        </small>
+                                        <div class="input-group">
+                                            <span class="input-group-text">S$</span>
+                                            <input type="text" inputmode="numeric" class="form-control" id="checkPriceInput"
+                                                   placeholder="e.g. 650,000" autocomplete="off">
+                                        </div>
+                                        <div id="checkPriceResult" class="mt-2 d-none">
+                                            <div class="fw-semibold" id="checkPriceVerdict"></div>
+                                            <div class="small" id="checkPriceDetail"></div>
+                                            <div class="small text-muted mt-1" id="checkPriceHint"></div>
                                         </div>
                                     </div>
                                 </div>
@@ -355,6 +381,7 @@
                                                 <tbody id="projRows"></tbody>
                                             </table>
                                         </details>
+                                        <small class="text-muted d-block mt-1" id="projBandNote"></small>
                                         <small class="text-muted d-block mt-1" id="projStatus"></small>
                                     </div>
                                 </div>
@@ -850,6 +877,7 @@
                 document.getElementById('high68Label').textContent  = fmt(data.price_high_68);
                 document.getElementById('range68Text').textContent  = `${fmt(data.price_low_68)} – ${fmt(data.price_high_68)}`;
                 document.getElementById('range95Text').textContent  = `${fmt(data.price_low_95)} – ${fmt(data.price_high_95)}`;
+                document.getElementById('rangeBasis').textContent   = rangeBasisText(data.range_basis);
 
                 // Visual bar: position 68% band and centre marker within the 95% band
                 const span95   = data.price_high_95 - data.price_low_95;
@@ -871,11 +899,99 @@
                     ? `Errors below are from ${data.test_period}: before each month the model was retrained on all earlier sales and predicted only that month, as the app does.`
                     : (data.test_period ? `Errors below are from ${data.test_period} sales the model had not seen.` : '');
                 document.getElementById('resultArea').classList.remove('d-none');
+                lastPrediction = data;
+                updatePriceCheck();
                 loadProjection(payload);
             } catch (err) {
                 console.error("Prediction failed:", err);
             }
         });
+
+        // Which test sales the price range comes from (ranges differ by town and remaining lease)
+        function rangeBasisText(b) {
+            if (!b || b.level === 'overall') return 'Ranges come from how far the model was off on recent sales of all flats.';
+            const title = t => t.toLowerCase().replace(/(^|[\s/])\w/g, c => c.toUpperCase());
+            const lease = b.lease_band === '<60' ? 'under 60 years' : b.lease_band === '90+' ? '90 or more years'
+                        : `${b.lease_band.replace('-', '–')} years`;
+            const who = b.level === 'town_lease' ? `flats in ${title(b.town)} with ${lease} of lease left`
+                      : b.level === 'town' ? `flats in ${title(b.town)}`
+                      : `flats with ${lease} of lease left`;
+            const n = b.n ? `${b.n.toLocaleString()} recent sales of ` : 'recent sales of ';
+            return `Ranges come from how far the model was off on ${n}${who}.`;
+        }
+
+        // ---------- Check a price ----------
+        // Places a typed price among the 1st..99th percentiles of what flats predicted like this one
+        // actually sold for (from the month-by-month test). Worded the same for buyers and sellers.
+        let lastPrediction = null;
+
+        function parsePriceInput(text) {
+            const t = text.trim().toLowerCase().replace(/[s$,\s]/g, '');
+            const m = t.match(/^(\d+(?:\.\d+)?)(k|m)?$/);
+            if (!m) return null;
+            const n = parseFloat(m[1]) * (m[2] === 'k' ? 1e3 : m[2] === 'm' ? 1e6 : 1);
+            return n >= 10000 ? n : null;   // ignore partial input like "65"
+        }
+
+        // Percentile (0-100) of price among the 99 percentile prices, interpolated linearly
+        function pricePercentile(price, pc) {
+            if (price <  pc[0]) return 0.5;                                // below the 1st percentile
+            if (price >= pc[98]) return 99.5;                              // above the 99th
+            for (let i = 0; i < 98; i++) {
+                if (price <= pc[i + 1]) {
+                    const span = pc[i + 1] - pc[i];
+                    return i + 1 + (span > 0 ? (price - pc[i]) / span : 0);
+                }
+            }
+            return 99.5;
+        }
+
+        function priceCheckVerdict(p) {
+            if (p < 2.5)  return { text: 'Far below what flats like this sell for', cls: 'text-danger' };
+            if (p < 16)   return { text: 'Below the likely range',                  cls: 'text-warning-emphasis' };
+            if (p < 40)   return { text: 'Within the likely range, on the low side', cls: 'text-success' };
+            if (p <= 60)  return { text: 'Typical for a flat like this',            cls: 'text-success' };
+            if (p <= 84)  return { text: 'Within the likely range, on the high side', cls: 'text-success' };
+            if (p <= 97.5) return { text: 'Above the likely range',                 cls: 'text-warning-emphasis' };
+            return { text: 'Far above what flats like this sell for', cls: 'text-danger' };
+        }
+
+        function updatePriceCheck() {
+            const box = document.getElementById('checkPriceResult');
+            const marker = document.getElementById('checkMarker');
+            const d = lastPrediction;
+            const price = parsePriceInput(document.getElementById('checkPriceInput').value);
+            if (!d || !d.price_percentiles || price === null) {
+                box.classList.add('d-none'); marker.classList.add('d-none');
+                return;
+            }
+            const fmt = n => 'S$' + Math.round(n).toLocaleString();
+            const p = pricePercentile(price, d.price_percentiles);
+            const v = priceCheckVerdict(p);
+            const below = Math.round(Math.min(99, Math.max(1, p)));
+            const verdict = document.getElementById('checkPriceVerdict');
+            verdict.textContent = v.text;
+            verdict.className = 'fw-semibold ' + v.cls;
+            const diff = (price / d.predicted_price - 1) * 100;
+            const vsEstimate = Math.abs(diff) < 0.5 ? 'about the same as the estimate'
+                : `${Math.abs(diff).toFixed(1)}% ${diff > 0 ? 'above' : 'below'} the estimate of ${fmt(d.predicted_price)}`;
+            const share = p < 1 ? 'Fewer than 1 in 100 flats like this sold for less'
+                : p > 99 ? 'More than 99 in 100 flats like this sold for less'
+                : `About ${below} in 100 flats like this sold for less, and ${100 - below} for more`;
+            document.getElementById('checkPriceDetail').textContent = `${fmt(price)} is ${vsEstimate}. ${share}.`;
+            document.getElementById('checkPriceHint').textContent = (p < 16 || p > 84)
+                ? 'A price outside the likely range can still be fair: condition, renovation, view, facing or a quick sale all move prices. It is worth asking why.'
+                : '';
+            box.classList.remove('d-none');
+
+            // Marker on the range bar (the bar spans the 95% range; clamp to its ends)
+            const lo = d.price_low_95, hi = d.price_high_95;
+            const pos = Math.min(100, Math.max(0, (price - lo) / (hi - lo) * 100));
+            marker.style.left = pos + '%';
+            marker.classList.remove('d-none');
+        }
+
+        document.getElementById('checkPriceInput').addEventListener('input', updatePriceCheck);
 
         // ---------- 5-year projection ----------
         const PROJ_STYLE = { trend: { dashed: false }, flat: { dashed: true }, longrun: { dashed: true } };
@@ -898,6 +1014,7 @@
                 if (seq !== projSeq) return;
                 console.error('Projection failed:', err);
                 document.getElementById('projChart').innerHTML = '';
+                document.getElementById('projBandNote').textContent = '';
                 status.textContent = 'Projection unavailable right now.';
             }
         }
@@ -908,16 +1025,20 @@
             const pct = g => g === 0 ? '0%/yr' : `${g > 0 ? '+' : '−'}${Math.abs(g * 100).toFixed(1)}%/yr`;
             const color = key => `var(--series-${key})`;
             const S = data.scenarios, N = data.months.length;
+            const B = data.band;   // error band around the trend line, from the horizon backtest (may be null)
+            const bandLabel = B ? `${Math.round(B.share * 10)} in 10 past projections landed here` : '';
 
             // Legend: identity is carried by name + line style, not colour alone
             document.getElementById('projLegend').innerHTML = S.map(s =>
                 `<span><span class="swatch${PROJ_STYLE[s.key].dashed ? ' dashed' : ''}" style="border-color:${color(s.key)}"></span>` +
-                `${s.label} <span class="text-muted">${pct(s.annual_growth)}, ${s.basis}</span></span>`).join('');
+                `${s.label} <span class="text-muted">${pct(s.annual_growth)}, ${s.basis}</span></span>`).join('') +
+                (B ? `<span><span class="swatch-band" style="background:${color(B.scenario)}"></span>` +
+                     `Recent trend: ${bandLabel}</span>` : '');
 
             // Geometry (viewBox units; the SVG scales to the card width)
             const W = 640, H = 260, m = { t: 12, r: 132, b: 26, l: 52 };
             const iw = W - m.l - m.r, ih = H - m.t - m.b;
-            const all = S.flatMap(s => s.prices);
+            const all = S.flatMap(s => s.prices).concat(B ? [...B.low, ...B.high] : []);
             let lo = Math.min(...all), hi = Math.max(...all);
             const step = niceStep((hi - lo) / 4 || hi * 0.05);
             lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
@@ -939,6 +1060,12 @@
             }
             svg += `<line x1="${m.l}" x2="${m.l + iw}" y1="${m.t + ih}" y2="${m.t + ih}" stroke="var(--axis)"/>`;
 
+            // Error band first, so the lines draw over it
+            if (B) {
+                const up = B.high.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p).toFixed(1)}`).join('');
+                const down = B.low.map((p, i) => `L${x(i).toFixed(1)},${y(p).toFixed(1)}`).reverse().join('');
+                svg += `<path d="${up}${down}Z" fill="${color(B.scenario)}" fill-opacity="0.12" stroke="none"/>`;
+            }
             // Lines, then end labels nudged apart so they never collide
             S.forEach(s => {
                 const d = s.prices.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p).toFixed(1)}`).join('');
@@ -973,7 +1100,8 @@
                 });
                 tip.innerHTML = `<div class="fw-semibold mb-1">${data.months[i]} · ${data.remaining_lease_yrs[i]} yrs lease left</div>` +
                     [...S].sort((a, b) => b.prices[i] - a.prices[i]).map(s =>
-                        `<div class="row-line"><span class="dot" style="background:${color(s.key)}"></span>${s.label}<span class="ms-auto ps-2 fw-semibold">${money(s.prices[i])}</span></div>`).join('');
+                        `<div class="row-line"><span class="dot" style="background:${color(s.key)}"></span>${s.label}<span class="ms-auto ps-2 fw-semibold">${money(s.prices[i])}</span></div>`).join('') +
+                    (B ? `<div class="row-line text-muted mt-1">Trend band<span class="ms-auto ps-2">${money(B.low[i])} – ${money(B.high[i])}</span></div>` : '');
                 tip.style.display = 'block';
                 const px = (x(i) / W) * r.width, host = svgEl.parentElement.getBoundingClientRect();
                 const left = px + 12 + tip.offsetWidth > r.width ? px - tip.offsetWidth - 12 : px + 12;
@@ -994,10 +1122,17 @@
             // Table view: the first point and each year after
             const idx = data.months.map((mo, i) => i).filter(i => i === 0 || data.months[i].slice(5) === data.months[0].slice(5));
             document.getElementById('projHead').innerHTML =
-                `<tr><th>Month</th><th>Lease left</th>${S.map(s => `<th class="text-end">${s.label}</th>`).join('')}</tr>`;
+                `<tr><th>Month</th><th>Lease left</th>${S.map(s => `<th class="text-end">${s.label}</th>`).join('')}` +
+                (B ? '<th class="text-end">Trend band</th>' : '') + '</tr>';
             document.getElementById('projRows').innerHTML = idx.map(i =>
                 `<tr><td>${data.months[i]}</td><td>${data.remaining_lease_yrs[i]} yrs</td>` +
-                S.map(s => `<td class="text-end">${money(s.prices[i])}</td>`).join('') + '</tr>').join('');
+                S.map(s => `<td class="text-end">${money(s.prices[i])}</td>`).join('') +
+                (B ? `<td class="text-end">${money(B.low[i])} – ${money(B.high[i])}</td>` : '') + '</tr>').join('');
+            document.getElementById('projBandNote').textContent = B
+                ? `Shaded band: when the model was tested from ${B.start_points} past start points (sales ${B.data}), ` +
+                  `${bandLabel.replace(' landed here', '')} landed inside it at each distance ahead. It widens because the ` +
+                  `market's direction years ahead is the hardest part to predict.`
+                : '';
         }
 
         function niceStep(raw) {
