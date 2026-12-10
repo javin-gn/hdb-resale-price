@@ -138,3 +138,15 @@ def test_ranges_by_town_and_lease(client, monkeypatch):
     other = client.post("/api/predict", json={**FLAT, "town": "TAMPINES", "lease_commence_date": 2020}).json()
     assert other["range_basis"]["level"] == "overall"
     assert abs(other["price_high_68"] / other["predicted_price"] - 1.04) < 0.001
+
+
+def test_primary_school_list():
+    """The school list is MOE's: no student care centres, no duplicates, schools without "Primary School" in the name."""
+    import json
+    from schools import display_name
+    schools = json.load(open(os.path.join(os.path.dirname(__file__), "..", "data", "primary_schools_cache.json")))
+    names = [s["school_name"] for s in schools]
+    assert 170 <= len(names) <= 200 and len(set(names)) == len(names)
+    assert not [n for n in names if "@" in n or "Pte Ltd" in n or "Afterschool" in n]
+    assert {"Ai Tong School", "Rosyth School", "CHIJ (Kellock)", "St. Hilda's Primary School"} <= set(names)
+    assert display_name("ST. ANDREW'S SCHOOL (JUNIOR)") == "St. Andrew's School (Junior)"

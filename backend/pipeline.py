@@ -11,6 +11,8 @@ from dotenv import load_dotenv
 from pprint import pprint
 from datetime import datetime
 import pyproj
+
+from schools import load_primary_schools
 from datetime import date
 
 import warnings
@@ -739,100 +741,8 @@ def run_pipeline(): #Code for dagster
     # Fetch Primary School from OneMap API or cache
     ###############################################
     def fetch_primary_schools_svy21(token):
-    # Define a tracking path inside your working repository
-        # cache_file = "scripts/primary_schools_cache.json" # dagster
-        cache_file = schools_cache_path
-        
-        # ─── STEP A: CHECK LOCAL STORAGE CACHE WITH 30-DAY TTL ───
-        # 30 days in seconds = 30 * 24 * 60 * 60 = 2,592,000 seconds
-        EXPIRATION_PERIOD_SECONDS = 2592000
-
-        if os.path.exists(cache_file):
-            # Calculate how many seconds ago the file was modified
-            file_age_seconds = time.time() - os.path.getmtime(cache_file)
-
-            if file_age_seconds < EXPIRATION_PERIOD_SECONDS:
-                print("\n💾 Loading Primary School data from local JSON storage cache...")
-                try:
-                    with open(cache_file, "r") as f:
-                        cached_data = json.load(f)
-                    df_sch = pd.DataFrame(cached_data)
-                    print(f"✔ Cache hit. Loaded {len(df_sch)} official primary schools instantly.")
-                    return df_sch
-                except Exception as e:
-                    print(f"⚠ Cache corrupted, falling back to network request: {e}")
-            
-            else:
-                days_old = round(file_age_seconds / (24 * 3600), 1)
-                print(f"\n⏳ School cache file exists but is outdated ({days_old} days old). Triggering auto-refresh...")
-
-        # ─── STEP B: FALLBACK TO LIVE NETWORK CALLS ───
-        print("\n🌐 Cache miss! Downloading Primary School dataset from official OneMap API...")
-
-        schools = []
-        current_page = 1
-        total_pages = 1
-        headers = {"Authorization": token} 
-        
-        while current_page <= total_pages:
-            # Construct the URL with the active page number variable    
-            url = f"https://www.onemap.gov.sg/api/common/elastic/search?searchVal=PRIMARY%20SCHOOL&returnGeom=Y&getAddrDetails=Y&pageNum={current_page}"   
-        
-            try:
-                response = requests.get(url, headers=headers)
-            
-                # Guard check: Ensure the server returned a valid 200 OK code
-                if response.status_code != 200:
-                    print(f"❌ Server Error on Page {current_page}: Received status code {response.status_code}")
-                    break
-                
-                res = response.json()
-                # pprint(res)
-        
-                # Update total pages dynamically from the API's first metadata response
-                if current_page == 1:
-                    total_pages = int(res.get("totalNumPages", 1))
-                    print(f"Total pages to retrieve: {total_pages}")
-
-                # Extract items from results dictionary array
-                items = res.get("results", [])
-                for item in items:
-                    name = item.get("SEARCHVAL", "").upper()
-
-                    # 2. Establish strict string exclusions for student care, enrichment, and preschools
-                    is_student_care = "STUDENT CARE" in name or "ENRICHMENT" in name or "PRESCHOOL" in name
-
-                    # Verify that it is an official Primary School asset
-                    if "PRIMARY SCHOOL" in name and not is_student_care:
-                        schools.append({
-                            "school_name": name.title(),
-                            "sch_x": float(item["X"]),
-                            "sch_y": float(item["Y"])
-                        })
-
-                print(f"Processed Page {current_page}/{total_pages}...")
-                current_page += 1
-                time.sleep(0.2)  # Short pause to satisfy OneMap rate-limiting rules
-
-            except Exception as e:
-                print(f"❌ Connection or JSON parsing failed on page {current_page}: {e}")
-                break
-
-        df_sch = pd.DataFrame(schools)
-        print(f"✅ Filter complete. Isolated {len(df_sch)} official primary schools.")
-
-        # ─── STEP C: SAVE DOWNLOADED OBJECT TO CACHE ───
-        if not df_sch.empty:
-            try:
-                os.makedirs(os.path.dirname(cache_file), exist_ok=True)
-                # Convert dataframe records to a clean dictionary list object for tracking
-                with open(cache_file, "w") as f:
-                    json.dump(df_sch.to_dict(orient="records"), f, indent=4)
-                print(f"💾 Successfully saved schools collection cache to: {cache_file}")
-            except Exception as e:
-                print(f"⚠ Failed to save local backup file: {e}")
-                
-        return df_sch
+        # MOE's list of primary schools, located with OneMap (see schools.py)
+        return load_primary_schools(schools_cache_path, token)
 
     ###############################################
     # Fetch MRT/LRT from OneMap API or cache
